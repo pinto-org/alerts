@@ -57,7 +57,7 @@ def current(endpoint):
     fields = decode_abi(["uint256"] * 10, raw)
     number, block, stamp = fields[0], fields[5], fields[9]
     age = time.time() - stamp
-    if not number or not block or age < 10 or age >= 3600:
+    if not number or not block or age < 10 or age >= 3600 or stamp // 3600 != time.time() // 3600:
         raise ValueError("No fresh confirmed Sunrise")
     return number, block, stamp, bool(fields[4])
 
@@ -185,6 +185,8 @@ def snapshot(endpoint, block, known_wells):
         "window": view("getAutoConvertFlowWindow", "(bool,uint8,uint40,uint40,int256,int256)"),
         "schedule": view("getAutoConvertSchedule", "(uint32,uint256,uint256,uint256)"),
         "reset": view("getAutoConvertResetPause", "(bool,uint40)"),
+        "reset_policy": view("getAutoConvertResetPolicy", "(bool,uint16,bool,uint16)"),
+        "pause_duration": view("getAutoConvertResetPauseDuration", "(uint32,bool)"),
         "multiplier": view("getAutoConvertOutflowMultiplierBps"),
         "minimum": view("getAutoConvertMinPositionValue", "(uint256,bool)"),
         "limits": view("getAutoConvertLimits", "(uint8,uint8,uint8,uint16,uint40,uint40,uint256)"),
@@ -198,8 +200,12 @@ def snapshot(endpoint, block, known_wells):
         for token in tokens:
             if token != BEAN_ADDR.lower():
                 seeds[token] = view("getGaugePoints", "uint256", ["address"], [token])
+        queues = {}
+        for well in now.get("state", [()])[-1]:
+            queues["queue:" + well] = view("getAutoConvertPriority", "(bool,uint40,uint40,uint256,uint256,bool)",
+                                          ["address"], [well])
         try:
-            now.update(batch(endpoint, block, seeds))
+            now.update(batch(endpoint, block, {**seeds, **queues}))
             previous = int.from_bytes(read(endpoint, BEANSTALK_ADDR, calldata("sunriseBlock"), hex(block-1)), "big")
             if 0 < previous < block:
                 prev = batch(endpoint, previous, {**gauge_views(), **seeds})

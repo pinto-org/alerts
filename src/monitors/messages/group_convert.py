@@ -31,6 +31,10 @@ def fmt(raw, decimals=6, places=2, signed=False):
     return format(value, ("+" if signed and value else "") + ",." + str(places) + "f")
 
 
+def dollars(raw):
+    return ("−" if raw < 0 else "+" if raw else "") + "$" + fmt(abs(raw))
+
+
 def label(options, index):
     return options[index] if 0 <= index < len(options) else "Unknown (%d)" % index
 
@@ -113,13 +117,13 @@ def group_convert(season, logs, now):
     if window:
         ready, samples, start, end, net, avg = window
         if ready:
-            lines.append(f"24h net flow ${fmt(net, signed=True)} · ${fmt(avg, signed=True)}/hr")
+            lines.append(f"24h net flow {dollars(net)} · {dollars(avg)}/hr")
         else:
             lines.append(f"Flow window {max(end-start, 0)/3600:.1f} / 24h · {samples} samples")
     samples = [x for x in logs.get("AutoConvertFlowSample", ()) if x[0] == season]
     if (samples and state and window and window[1] and flow and window[3] == flow[2][2]
             and set(x[1] for x in samples) == set(state[8])):
-        lines.append(f"Last Season net flow ${fmt(sum(x[-1] for x in samples), signed=True)}")
+        lines.append(f"Last Season net flow {dollars(sum(x[-1] for x in samples))}")
     allowance = (flow[12] or flow[4][4]) if flow else (opened[13] if opened and opened[11] else 0)
     if allowance:
         line = f"Outflow allowance ${fmt(allowance)}/hr"
@@ -127,6 +131,9 @@ def group_convert(season, logs, now):
             threshold = allowance * now["multiplier"] // 10000
             line += f" · Pause above ${fmt(threshold)}/hr"
         lines.append(line)
+    if flow and flow[3][0] and flow[3][1] == season:
+        lines.append(f"Opening price ${fmt(flow[3][4], 6, 6)} · "
+                     + label(("Unselected", "Liquidity weighted", "Highest price"), flow[1]))
     if logs.get("AutoConvertScheduleReset"):
         lines.append("Schedule reset this Season")
     elif logs.get("AutoConvertScheduleStarted"):
@@ -140,12 +147,28 @@ def group_convert(season, logs, now):
         start, ref, duration, factor = schedule
         lines.append(f"Schedule from Season {start} · ${fmt(ref, 6, 6)} reference"
                      f" · {duration} Seasons · {(Decimal(factor)/10**18-1)*100:+.4f}%/Season")
+    elif schedule and state and state[1]:
+        lines.append("Price schedule pending")
+    policy = now.get("reset_policy")
+    if policy and policy[0]:
+        line = f"Reset buffer {fmt(policy[3] if policy[2] else policy[1], 2)}%"
+        if now.get("pause_duration"):
+            line += f" · {now['pause_duration'][0]} Sunrises per reset pause"
+        lines.append(line)
     if state and state[0]:
         if state[2] and (not decision or decision[4] != 3):
             lines.append("Governance pause active")
-        lines.append("Wells · " + ", ".join(token(a) for a in state[8]) if state[8] else "No active Wells")
-        if state[7]:
-            lines.append(f"Cycle total {fmt(state[7])} PDV")
+        if state[5]:
+            lines.append(f"Since Season {state[5]} · {fmt(state[7])} PDV converted this cycle")
+        for well in state[8]:
+            queue = now.get("queue:" + well)
+            line = "• " + token(well)
+            if queue:
+                direction = "newest first" if queue[0] else "oldest first"
+                line += f" · {queue[4]:,} indexed deposits · {direction}"
+                if not queue[5]:
+                    line += " · Index incomplete"
+            lines.append(line)
     if logs.get("AutoConvertEnded"):
         lines.append("Cycle ended")
     if now.get("minimum"):
