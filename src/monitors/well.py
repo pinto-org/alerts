@@ -33,7 +33,8 @@ class WellEventData:
         bdv: Optional[float] = None,
         value: Optional[float] = None,
         well_price_str: Optional[str] = None,
-        well_liquidity_str: Optional[str] = None
+        well_liquidity_str: Optional[str] = None,
+        pinto_fee_burned: int = 0
     ):
         self.receipt = receipt
         self.logIndex = logIndex
@@ -50,6 +51,110 @@ class WellEventData:
         self.value = value
         self.well_price_str = well_price_str
         self.well_liquidity_str = well_liquidity_str
+        self.pinto_fee_burned = pinto_fee_burned
+
+
+def _hex_str(value) -> str:
+    s = value.hex() if hasattr(value, "hex") else str(value)
+    return s if s.startswith("0x") else "0x" + s
+
+
+def _topic_matches_address(topic, address: str) -> bool:
+    raw = _hex_str(topic)[2:].lower()
+    return "0x" + raw[-40:].zfill(40) == address.lower()
+
+
+def _log_data_to_int(data) -> int:
+    if isinstance(data, int):
+        return data
+    raw = _hex_str(data)
+    return int(raw, 16) if raw != "0x" else 0
+
+
+def map_pinto_fee_burns(receipt, well_address: str):
+    """Map each Well action logIndex in receipt to the PINTO fee burned (raw 6-dec units) for that action.
+
+    In PintoFeeWell:
+      - swapFrom, shift, addLiquidity, sync, removeLiquidityOneToken, and removeLiquidityImbalanced
+        emit PintoFeeBurned(uint256) immediately *before* the Well action event.
+      - swapTo emits Swap first, then PINTO.Transfer(well, 0x0, amount), then PintoFeeBurned(amount).
+    """
+    burns_by_action_idx = defaultdict(int)
+    if receipt is None or not getattr(receipt, "logs", None):
+        return burns_by_action_idx
+
+    well_lower = well_address.lower()
+    bean_lower = BEAN_ADDR.lower()
+    burn_sig = PINTO_FEE_BURNED_EVENT_SIG.lower()
+    transfer_sig = ERC20_TRANSFER_EVENT_SIG.lower()
+    swap_sig = WELL_EVENT_MAP["Swap"].lower()
+    action_sigs = {sig.lower() for sig in WELL_SIGNATURES_LIST}
+
+    logs = sorted(receipt.logs, key=lambda l: l.logIndex)
+
+    def _only_pinto_burn_transfers_between(start_idx: int, end_idx: int) -> bool:
+        saw_burn_transfer = False
+        for mid in logs:
+            if mid.logIndex <= start_idx:
+                continue
+            if mid.logIndex >= end_idx:
+                break
+            topics = getattr(mid, "topics", None) or []
+            if (
+                len(topics) >= 3
+                and mid.address.lower() == bean_lower
+                and _hex_str(topics[0]).lower() == transfer_sig
+                and _topic_matches_address(topics[1], well_lower)
+                and _topic_matches_address(topics[2], NULL_ADDR)
+            ):
+                saw_burn_transfer = True
+            else:
+                return False
+        return saw_burn_transfer
+
+    pending_burn = 0
+    last_swap_idx = None
+    last_swap_had_burn = False
+
+    for log in logs:
+        if log.address.lower() != well_lower:
+            continue
+        topics = getattr(log, "topics", None) or []
+        if not topics:
+            continue
+        topic0 = _hex_str(topics[0]).lower()
+        if topic0 == burn_sig:
+            amount = _log_data_to_int(log.data)
+            if (
+                last_swap_idx is not None
+                and not last_swap_had_burn
+                and _only_pinto_burn_transfers_between(last_swap_idx, log.logIndex)
+            ):
+                burns_by_action_idx[last_swap_idx] += amount
+                last_swap_had_burn = True
+            else:
+                pending_burn += amount
+        elif topic0 in action_sigs:
+            had_burn = False
+            if pending_burn > 0:
+                burns_by_action_idx[log.logIndex] += pending_burn
+                pending_burn = 0
+                had_burn = True
+            if topic0 == swap_sig:
+                last_swap_idx = log.logIndex
+                last_swap_had_burn = had_burn
+            else:
+                last_swap_idx = None
+                last_swap_had_burn = False
+
+    return burns_by_action_idx
+
+
+def format_pinto_burned_line(pinto_burned: int) -> str:
+    if not pinto_burned or pinto_burned <= 0:
+        return ""
+    burned_str = round_num(bean_to_float(pinto_burned), 2, avoid_zero=True)
+    return f"\n> 🔥 {burned_str} PINTO burned"
 
 # Monitors all wells except those in the ignorelist
 class OtherWellsMonitor(Monitor):
@@ -401,6 +506,9 @@ def parse_event_data(event_log, prev_log_index, web3=get_web3_instance()):
     retval.bean_price_str = latest_pool_price_str(bean_client, BEAN_ADDR)
     retval.well_price_str = latest_pool_price_str(bean_client, retval.well_address)
     retval.well_liquidity_str = latest_well_lp_str(basin_graph_client, retval.well_address)
+    retval.pinto_fee_burned = map_pinto_fee_burns(event_log.receipt, retval.well_address).get(
+        event_log.logIndex, 0
+    )
     return retval
 
 def single_event_str(event_data: WellEventData, bean_reporting=False, is_convert=False):
@@ -489,7 +597,10 @@ def single_event_str(event_data: WellEventData, bean_reporting=False, is_convert
             if sow:
                 event_str += f"\n> 🌾 Sowed in the Field for {sow.pods_received_str} Pods at {sow.temperature_str} Temperature"
 
+        event_str += format_pinto_burned_line(event_data.pinto_fee_burned)
         event_str += f"\n{value_to_emojis(event_data.value)}"
+    else:
+        event_str += format_pinto_burned_line(event_data.pinto_fee_burned)
 
     event_str += links_footer(event_data.receipt)
     return event_str
@@ -558,9 +669,11 @@ def multi_trade_event_str(all_events: List[WellEventData]):
             value_str = f"{round_num(dollars_in, 2, avoid_zero=False, incl_dollar=True)}"
         event_str += f"{', '.join(from_nbt_strs)} exchanged for {', '.join(to_nbt_strs)} ({value_str})"
 
+    total_pinto_burned = sum(evt.pinto_fee_burned for evt in all_events)
     deltas_str = '\n'.join(well_price_strs)
     event_str += (
         f"\n{deltas_str}"
+        f"{format_pinto_burned_line(total_pinto_burned)}"
         f"\n{value_to_emojis(dollars_in + dollars_out)}"
     )
     event_str += links_footer(all_events[0].receipt)
@@ -595,6 +708,7 @@ def arbitrage_event_str(evt1: WellEventData, evt2: WellEventData):
     if well2 is not None:
         event_str += f"\n> :{well2.upper()}:📉 _{evt2.well_price_str}_"
 
+    event_str += format_pinto_burned_line(evt1.pinto_fee_burned + evt2.pinto_fee_burned)
     event_str += f"\n{value_to_emojis(evt1.value)}"
 
     event_str += links_footer(evt1.receipt)
@@ -630,6 +744,7 @@ def move_lp_event_str(evt1: WellEventData, evt2: WellEventData, is_convert=True)
         f"\n> :PINTO: _{evt1.bean_price_str}_"
         f"\n> :{well1.upper()}: _{evt1.well_price_str}_"
         f"\n> :{well2.upper()}: _{evt2.well_price_str}_"
+        f"{format_pinto_burned_line(evt1.pinto_fee_burned + evt2.pinto_fee_burned)}"
         f"\n{value_to_emojis(evt2.value)}"
     )
 
