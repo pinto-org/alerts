@@ -9,7 +9,7 @@ from eth_utils import keccak
 
 from constants.addresses import BEANSTALK_ADDR, BEANSTALK_PRICE_ADDR, BEAN_ADDR
 
-PUBLIC_RPC = "https://mainnet.base.org"
+PUBLIC_RPC = "https://base-rpc.publicnode.com"
 SUNRISE = "0x" + keccak(text="Sunrise(uint256)").hex()
 
 
@@ -36,8 +36,25 @@ def words(data):
 
 
 if __name__ == "__main__":
-    endpoint = PUBLIC_RPC
-    state = words(call(endpoint, "getSeasonStruct()"))
+    for path,query in [
+        ("pintostalk", "seasons(first:2,orderBy:season,orderDirection:desc){season sunriseBlock price deltaB} fieldHourlySnapshots(first:2,orderBy:season,orderDirection:desc){season temperature podRate cultivationFactor}"),
+        ("pinto","beanHourlySnapshots(first:2,orderBy:season__season,orderDirection:desc){l2sr crosses season{season}}"),
+        ("exchange","wellHourlySnapshots(where:{well_:{isBeanstalk:true} hour:"+str(int(time.time()/3600)-1)+"}){well{id} deltaTradeVolumeUSD}")
+    ]:
+        try:
+            print(path,str(post("https://graph.pinto.money/"+path,{"query":"{"+query+"}"}))[:700])
+        except Exception as err:
+            print(path,type(err).__name__)
+
+    for endpoint in (PUBLIC_RPC, "https://mainnet.base.org", "https://base.drpc.org"):
+        try:
+            state = words(call(endpoint, "getSeasonStruct()"))
+            if state:
+                break
+        except Exception as err:
+            print(endpoint, str(err))
+    else:
+        raise RuntimeError("Base unavailable")
     print("Season data", state[:11])
     b = hex(state[5])
     logs = rpc(endpoint, "eth_getLogs", [{"address": BEANSTALK_ADDR, "fromBlock": b, "toBlock": b, "topics": [SUNRISE]}])
@@ -51,12 +68,3 @@ if __name__ == "__main__":
             print(name, words(call(endpoint,name+"()",b,BEANSTALK_PRICE_ADDR if name=="price" else BEANSTALK_ADDR))[:24])
         except Exception as err:
             print(name, type(err).__name__)
-    for path,query in [
-        ("pintostalk", "seasons(first:2,orderBy:season,orderDirection:desc){season sunriseBlock price deltaB} fieldHourlySnapshots(first:2,orderBy:season,orderDirection:desc){season temperature podRate cultivationFactor}"),
-        ("pinto","beanHourlySnapshots(first:2,orderBy:season__season,orderDirection:desc){l2sr crosses season{season}}"),
-        ("exchange","wellHourlySnapshots(where:{well_:{isBeanstalk:true} hour:"+str(int(time.time()/3600)-1)+"}){well{id} deltaTradeVolumeUSD}")
-    ]:
-        try:
-            print(path,str(post("https://graph.pinto.money/"+path,{"query":"{"+query+"}"}))[:700])
-        except Exception as err:
-            print(path,type(err).__name__)
