@@ -35,12 +35,15 @@ def publish(path, deliver):
     # logs/ is the existing persistent Compose volume. Retain the exact message
     # parts across retries, and advance only on Telegram acknowledgement.
     state = json.loads(path.read_text()) if path.exists() else {}
-    if not state.get("pending") or time.time() // 3600 != state.get("hour"):
+    hour = int(time.time() // 3600)
+    if state.get("hour") == hour and state.get("sent") == state.get("season"):
+        return
+    if not state.get("pending") or hour != state.get("hour"):
         result = report(state.get("sent", 0))
-        if not result:
+        if not result or int(time.time() // 3600) != hour:
             return
         season, parts = result
-        state.update(season=season, hour=int(time.time() // 3600), pending=parts)
+        state.update(season=season, hour=hour, pending=parts)
         save(path, state)
     while state["pending"]:
         mid = deliver(state["pending"][0])

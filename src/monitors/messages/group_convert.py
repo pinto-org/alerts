@@ -111,6 +111,8 @@ def group_convert(season, logs, now):
         line = f"Chill Factor {score} / {required}" if required else f"Chill Factor {score} · Requirement unavailable"
         if result:
             line += " · " + result
+        if required > score and not qualified:
+            line += f" · {required - score} more needed"
         lines.append(line)
         if (flow and flow[8]) or (last and last[4]):
             lines.append("Outflow pause active")
@@ -159,7 +161,7 @@ def group_convert(season, logs, now):
         if state[2] and (not decision or decision[4] != 3):
             lines.append("Governance pause active")
         if state[5]:
-            lines.append(f"Since Season {state[5]} · {fmt(state[7])} PDV converted this cycle")
+            lines.append(f"Cycle total since Season {state[5]} · {fmt(state[7])} PDV")
         for well in state[8]:
             queue = now.get("queue:" + well)
             line = "• " + token(well)
@@ -173,8 +175,6 @@ def group_convert(season, logs, now):
         lines.append("Cycle ended")
     if now.get("minimum"):
         line = f"Minimum position ${fmt(now['minimum'][0])}"
-        if now.get("limits"):
-            line += f" · Up to {now['limits'][1]} positions per Sunrise"
         lines.append(line)
     if now.get("redemption") and now["redemption"][0]:
         lines.append(f"Silo redemption threshold {fmt(now['redemption'][0], 10, 6)} Grown Stalk/PDV")

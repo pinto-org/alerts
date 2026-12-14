@@ -109,6 +109,8 @@ def market(season, logs, now, history, raining):
         reward = logs["Incentivization"][0][1]
         shipped = sum(x[1] for x in logs.get("Shipped", []))
         lines.append(f"{fmt(reward+shipped+field+sold)} PINTO minted · {fmt(reward)} gm reward")
+        if shipped:
+            lines.append(f"{fmt(shipped)} PINTO shipped")
     return "\n".join(lines)
 
 
@@ -153,6 +155,10 @@ def farm(logs, now, prev, history):
         pdv = sum(now["balances"])
         old = sum(prev["balances"]) if prev.get("tokens") == now.get("tokens") and "balances" in prev else None
         lines.append("Whitelisted PDV " + fmt(pdv, 6, 0) + change(pdv, old, 6, 0))
+        inactive = set(WELLS) - set(now.get("tokens", ()))
+        if "stalk" in now and all("pdv:" + w in now for w in inactive):
+            total = pdv + sum(now["pdv:" + w] for w in inactive)
+            lines.append(f"Silo PDV {fmt(total, 6, 0)} · Mown Stalk {fmt(now['stalk'] - total*10**10, 16, 0)}")
         if now.get("growth"):
             lines.append(f"Grown Stalk this Season +{fmt(now['growth']*pdv, 22, 0)}")
     return "\n".join(lines) if len(lines) > 1 else ""
@@ -195,11 +201,15 @@ def report(last_sent=0):
     for endpoint in providers():
         try:
             number, block, stamp, raining = current(endpoint)
+            if number <= last_sent and best is not None:
+                continue
             if number <= last_sent:
                 return None
             tx, logs = receipt(endpoint, number, block)
             best = (number, stamp, raining, tx, logs, {}, {})
             now, prev = snapshot(endpoint, block, list(WELLS))
+            if not now.get("state") and not now.get("price"):
+                continue
             best = (number, stamp, raining, tx, logs, now, prev)
             break
         except Exception as error:

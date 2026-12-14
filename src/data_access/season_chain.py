@@ -56,8 +56,9 @@ def current(endpoint):
     raw = read(endpoint, BEANSTALK_ADDR, calldata("getSeasonStruct"), "latest")
     fields = decode_abi(["uint256"] * 10, raw)
     number, block, stamp = fields[0], fields[5], fields[9]
-    age = time.time() - stamp
-    if not number or not block or age < 10 or age >= 3600 or stamp // 3600 != time.time() // 3600:
+    now = time.time()
+    age = now - stamp
+    if not number or not block or age < 10 or age >= 3600 or stamp // 3600 != now // 3600:
         raise ValueError("No fresh confirmed Sunrise")
     return number, block, stamp, bool(fields[4])
 
@@ -189,9 +190,11 @@ def snapshot(endpoint, block, known_wells):
         "pause_duration": view("getAutoConvertResetPauseDuration", "(uint32,bool)"),
         "multiplier": view("getAutoConvertOutflowMultiplierBps"),
         "minimum": view("getAutoConvertMinPositionValue", "(uint256,bool)"),
-        "limits": view("getAutoConvertLimits", "(uint8,uint8,uint8,uint16,uint40,uint40,uint256)"),
         "redemption": view("getSiloRedemptionPolicy", "(uint96,uint32)"),
     })
+    # Dewhitelisted LP deposits remain in the Silo, but earn no Seeds.
+    for well in known_wells:
+        base["pdv:" + well] = view("getTotalDepositedBdv", "uint256", ["address"], [well])
     now = batch(endpoint, block, base)
     tokens = now.get("tokens", ())
     prev = {}
