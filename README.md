@@ -11,13 +11,14 @@
 
 Python bots that disseminate various information to the Pinto Discord, Telegram, and Twitter accounts. 
 - [Discord](https://pinto.money/discord)
+- [Telegram (Seasons)](https://t.me/pintoseasons)
 - [Telegram (Events)](https://t.me/pintotracker)
 - [Telegram (Announcements)](https://t.me/pintoannouncements)
 - [Twitter](https://x.com/pintomoneybot)
 
 Included in this repo is a set of bots that disseminate information to Pinto Telegram and Discord channels.
 - **discord_bot** - Sends messages upon for various contract events, including swaps and protocol interactions.
-- **telegram_bot** - Similar to discord_bot but for Telegram.
+- **telegram_bot** - Publishes Sunrise and Group Convert reports to @pintoseasons.
 - **twitter_bot** - Similar to the above, but only sends hourly season stats.
 - **discord_eth_bot** - Displays the current eth price and gas cost. Does not send messages.
 - **discord_price_bot** - Displays the current Pinto price and other daily statistics. Does not send messages.
@@ -35,6 +36,14 @@ Create an `.env.dev` file using the provided example and place your varaibles th
 To test specific transaction(s), use `./dev.sh bots.discord_bot <txn hashes here>` with a list of comma separated hashes.
 
 Bots can also be run in a docker container. See the docker directory for further information.
+
+### Telegram Seasons
+
+Run `PYTHONPATH=src python -m bots.season_report` to preview the latest confirmed Base Sunrise without posting. Run `PYTHONPATH=src python -m unittest discover -s tests -v` for offline tests. The Docker image includes the required ABI codec.
+
+The Telegram process is `bots.telegram_bot` in `ENABLED_MODULES`. It uses the existing `TELEGRAM_BS_BOT_TOKEN`, `RPC_URL` and `IS_PROD` settings. Any nonempty `DRY_RUN` prints one preview and exits. The production destination is @pintoseasons. Non-production uses the staging channel. No inbound Telegram polling is needed.
+
+On startup the publisher checks the current hour only. It uses the Sunrise transaction for Group Convert decisions, positions, and Well amounts, and the Sunrise block for policy, flow, queue and gauge views. The three subgraphs supply optional historical activity. The configured provider is preferred, with public Base RPC fallback. The publisher stores its last acknowledged Season and multi-part delivery progress in the mounted `logs/pinto-seasons-prod.json`. Keep this volume across restarts. A network timeout after Telegram accepts a message but before acknowledgement can cause a retry.
 
 ## License
 
