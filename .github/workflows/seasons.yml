@@ -1,0 +1,29 @@
+name: Seasons
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - ".github/workflows/seasons.yml"
+  push:
+    branches: [codex/restore-pinto-seasons]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+      - name: Preview the Base Sunrise without posting
+        if: github.event_name == 'push'
+        run: |
+          if [ -f src/bots/season_report.py ]; then
+            PYTHONPATH=src python3 -m bots.season_report
+          else
+            curl -fsS --max-time 15 -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":"0xD1A0D188E861ed9d15773a2F3574a2e94134bA8f","data":"0x738ad142"},"latest"]}' https://mainnet.base.org
+          fi
