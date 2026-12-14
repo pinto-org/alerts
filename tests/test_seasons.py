@@ -1,5 +1,5 @@
 import unittest
-from bots.season_report import SUNRISE
+from data_access.season_chain import SUNRISE
 
 
 class SunriseTest(unittest.TestCase):
