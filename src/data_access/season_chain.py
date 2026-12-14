@@ -98,6 +98,7 @@ event("AutoConvertBatch", 2, "uint32", "uint32", "uint256", "uint256", "address"
 event("AutoConvertWell", 3, "uint32", "uint32", "address", "uint256", "uint256", "uint256",
       "(uint256,uint256,uint256,uint256,uint8)")
 event("AutoConvertPosition", 3, "uint32", "address", "address", "int96", "uint256", "uint256", "uint256")
+event("AutoConvertFlowSample", 2, "uint32", "address", "uint40", "int256", "uint256", "uint256", "int256")
 event("AutoConvertFlowState", 2, "uint32", "uint32", "uint32", "uint8",
       "(uint256,uint256,bool,bool,bool,uint256,uint256,bool,uint8,uint256,uint256,bool,uint256,uint256)")
 event("AutoConvertScheduleReset", 2, "uint32", "uint32", "uint256", "uint256", "uint256", "uint256", "uint16")
@@ -126,7 +127,7 @@ def decode_logs(logs, season):
                 raise ValueError("Unexpected topic count")
             raw = bytes.fromhex("".join(t[2:] for t in topics[1:]) + item["data"][2:])
             values = decode_abi(types, raw)
-            if name.startswith("AutoConvert") and name not in ("AutoConvertPosition", "AutoConvertEnded"):
+            if name.startswith("AutoConvert") and name not in ("AutoConvertPosition", "AutoConvertEnded", "AutoConvertFlowSample"):
                 if values[1] != season:
                     continue
             result[name].append(values)
@@ -172,7 +173,6 @@ def gauge_views():
 def snapshot(endpoint, block, known_wells):
     base = gauge_views()
     base.update({
-        "previous": view("sunriseBlock"),
         "price": view("price", PRICES, target=BEANSTALK_PRICE_ADDR),
         "pools": view("priceForWells", PRICES, ["address[]"], [known_wells], BEANSTALK_PRICE_ADDR),
         "supply": view("totalSupply", target=BEAN_ADDR),
