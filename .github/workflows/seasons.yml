@@ -13,17 +13,19 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 6
+    env:
+      PYTHONPATH: src
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.10'
+      - name: Install ABI codec used by Web3 5
+        run: python -m pip install eth-abi==2.2.0 'eth-hash[pycryptodome]<0.8'
       - name: Unit tests
-        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+        run: python -m unittest discover -s tests -v
       - name: Preview the Base Sunrise without posting
         if: github.event_name == 'push'
-        run: |
-          if [ -f src/bots/season_report.py ]; then
-            PYTHONPATH=src python3 -m bots.season_report
-          else
-            curl -fsS --max-time 15 -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"eth_call","params":[{"to":"0xD1A0D188E861ed9d15773a2F3574a2e94134bA8f","data":"0x738ad142"},"latest"]}' https://mainnet.base.org
-          fi
+        run: python -m bots.season_report
