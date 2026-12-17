@@ -14,6 +14,7 @@ from constants.config import *
 
 from typing import List, Optional
 from concurrent.futures import ThreadPoolExecutor, wait, ALL_COMPLETED
+from eth_abi import decode_abi
 
 from tools.combined_actions import withdraw_sow_info
 class WellEventData:
@@ -34,7 +35,8 @@ class WellEventData:
         value: Optional[float] = None,
         well_price_str: Optional[str] = None,
         well_liquidity_str: Optional[str] = None,
-        pinto_fee_burned: int = 0
+        pinto_fee_burned: int = 0,
+        is_auto_convert: bool = False
     ):
         self.receipt = receipt
         self.logIndex = logIndex
@@ -52,6 +54,7 @@ class WellEventData:
         self.well_price_str = well_price_str
         self.well_liquidity_str = well_liquidity_str
         self.pinto_fee_burned = pinto_fee_burned
+        self.is_auto_convert = is_auto_convert
 
 
 def _hex_str(value) -> str:
@@ -155,6 +158,78 @@ def format_pinto_burned_line(pinto_burned: int) -> str:
         return ""
     burned_str = round_num(bean_to_float(pinto_burned), 2, avoid_zero=True)
     return f"\n> 🔥 {burned_str} PINTO burned"
+
+
+def map_auto_convert_lp_removals(receipt, well_address: str):
+    """Map AutoConvertWell logs 1-to-1 to their closest preceding RemoveLiquidityOneToken logIndex."""
+    matched = set()
+    if receipt is None or not getattr(receipt, "logs", None):
+        return matched
+
+    well_lower = well_address.lower()
+    bean_lower = BEAN_ADDR.lower()
+    diamond_lower = BEANSTALK_ADDR.lower()
+    remove_one_sig = WELL_EVENT_MAP["RemoveLiquidityOneToken"].lower()
+    ac_well_sig = AUTO_CONVERT_WELL_EVENT_SIG.lower()
+
+    candidates = []
+    for log in sorted(receipt.logs, key=lambda l: l.logIndex):
+        topics = getattr(log, "topics", None) or []
+        if not topics:
+            continue
+        topic0 = _hex_str(topics[0]).lower()
+        addr_lower = log.address.lower()
+
+        if addr_lower == well_lower and topic0 == remove_one_sig:
+            data_bytes = bytes.fromhex(_hex_str(log.data)[2:])
+            if len(data_bytes) < 128:
+                continue
+            lp_amount_in, token_out, token_amount_out, recipient = decode_abi(
+                ["uint256", "address", "uint256", "address"], data_bytes
+            )
+            if token_out.lower() == bean_lower and recipient.lower() == diamond_lower:
+                candidates.append((log.logIndex, lp_amount_in, token_amount_out))
+        elif (
+            addr_lower == diamond_lower
+            and len(topics) >= 4
+            and topic0 == ac_well_sig
+            and _topic_matches_address(topics[3], well_lower)
+        ):
+            data_bytes = bytes.fromhex(_hex_str(log.data)[2:])
+            if len(data_bytes) < 64:
+                continue
+            lp_amount, bean_amount = decode_abi(["uint256", "uint256"], data_bytes[:64])
+            if lp_amount == 0:
+                continue
+            for cand_idx, cand_lp, cand_bean in reversed(candidates):
+                if (
+                    cand_idx < log.logIndex
+                    and cand_idx not in matched
+                    and cand_lp == lp_amount
+                    and cand_bean == bean_amount
+                ):
+                    matched.add(cand_idx)
+                    break
+
+    return matched
+
+
+def is_auto_convert_lp_removal(event_log) -> bool:
+    """Return True if this RemoveLiquidityOneToken log was executed by Beanstalk Auto Convert."""
+    if event_log.event != "RemoveLiquidityOneToken":
+        return False
+    recipient = event_log.args.get("recipient")
+    token_out = event_log.args.get("tokenOut")
+    if (
+        not recipient
+        or recipient.lower() != BEANSTALK_ADDR.lower()
+        or not token_out
+        or token_out.lower() != BEAN_ADDR.lower()
+    ):
+        return False
+    return event_log.logIndex in map_auto_convert_lp_removals(
+        getattr(event_log, "receipt", None), event_log.address
+    )
 
 # Monitors all wells except those in the ignorelist
 class OtherWellsMonitor(Monitor):
@@ -346,20 +421,24 @@ class WellsMonitor(Monitor):
                 abs_sum_pinto += evt.amount_in
             trades += 1
 
-        if trades > 0 and abs_sum_pinto == 0:
-            return messages
-
         if trades >= 2:
-            # Consolidate into a single message
-            event_str = multi_trade_event_str(individual_evts)
-            if event_str:
-                # Is considered full arbitrage even if the pinto amount mismatches by less than .1%. Some traders move
-                # light pinto profits into their trading contract.
-                if abs(sum_pinto / abs_sum_pinto) < 0.001:
-                    messages.append((self.msg_arbitrage, event_str, to_tg))
-                else:
-                    messages.append((self.msg_exchange, event_str, to_tg))
-            return messages
+            # Consolidate leading trade events into a single message, then continue with remaining events
+            if abs_sum_pinto > 0:
+                event_str = multi_trade_event_str(individual_evts[:trades])
+                if event_str:
+                    # Is considered full arbitrage even if the pinto amount mismatches by less than .1%. Some traders move
+                    # light pinto profits into their trading contract.
+                    if abs(sum_pinto / abs_sum_pinto) < 0.001:
+                        messages.append((self.msg_arbitrage, event_str, to_tg))
+                    else:
+                        messages.append((self.msg_exchange, event_str, to_tg))
+            individual_evts = individual_evts[trades:]
+            if not individual_evts:
+                return messages
+        elif trades > 0 and abs_sum_pinto == 0:
+            individual_evts = individual_evts[trades:]
+            if not individual_evts:
+                return messages
 
         # Identify arbitrage trades or LP converts
         i = 0
@@ -382,6 +461,7 @@ class WellsMonitor(Monitor):
                 # Moving LP (LP convert): LP removal that is followed by LP addition
                 elif (
                     evt1.event_type == "LP" and evt1.token_amounts_in is None
+                    and not evt1.is_auto_convert
                     and evt2.event_type == "LP" and evt2.token_amounts_in is not None
                     and evt1.logIndex < evt2.logIndex
                     and evt1.well_address != evt2.well_address
@@ -400,10 +480,11 @@ class WellsMonitor(Monitor):
         for event_data in individual_evts:
             event_str = single_event_str(event_data, self.bean_reporting, is_convert=is_convert)
             if event_str:
-                if event_log.receipt["from"] not in self.arbitrage_senders or event_data.bdv > 2000:
-                    messages.append((self.msg_exchange, event_str, to_tg))
+                event_to_tg = to_tg and not (self.bean_reporting and event_data.is_auto_convert)
+                if event_data.is_auto_convert or event_log.receipt["from"] not in self.arbitrage_senders or event_data.bdv > 2000:
+                    messages.append((self.msg_exchange, event_str, event_to_tg))
                 else:
-                    messages.append((self.msg_arbitrage, event_str, to_tg))
+                    messages.append((self.msg_arbitrage, event_str, event_to_tg))
 
         return messages
 
@@ -453,6 +534,7 @@ def parse_event_data(event_log, prev_log_index, web3=get_web3_instance()):
                 return None
         else:
             # Redundancy in case subgraph is not available
+            retval.token_amounts_in = []
             retval.bdv = token_to_float(lpAmountOut, WELL_LP_DECIMALS) * beanstalk_client.get_bdv(retval.well_address)
             if retval.bdv < 0.1:
                 return None
@@ -509,6 +591,7 @@ def parse_event_data(event_log, prev_log_index, web3=get_web3_instance()):
     retval.pinto_fee_burned = map_pinto_fee_burns(event_log.receipt, retval.well_address).get(
         event_log.logIndex, 0
     )
+    retval.is_auto_convert = is_auto_convert_lp_removal(event_log)
     return retval
 
 def single_event_str(event_data: WellEventData, bean_reporting=False, is_convert=False):
@@ -521,22 +604,26 @@ def single_event_str(event_data: WellEventData, bean_reporting=False, is_convert
 
     if event_data.event_type == "LP":
         is_lpish = True
-        remove_lp_icon = "🔄 ⬆️" if is_convert else "📤"
-        add_lp_icon = "🔄 ⬇️" if is_convert else "📥"
+        effective_convert = is_convert or event_data.is_auto_convert
+        remove_lp_icon = "🔄 ⬆️" if effective_convert else "📤"
+        add_lp_icon = "🔄 ⬇️" if effective_convert else "📥"
         if event_data.token_amounts_in is not None:
             event_str += f"{add_lp_icon} LP added - "
             token_amounts = event_data.token_amounts_in
-            if token_amounts[0] > 0 and token_amounts[1] == 0:
-                direction = "📉"
-            elif token_amounts[0] == 0 and token_amounts[1] > 0:
-                direction = "📈"
+            if len(token_amounts) >= 2:
+                if token_amounts[0] > 0 and token_amounts[1] == 0:
+                    direction = "📉"
+                elif token_amounts[0] == 0 and token_amounts[1] > 0:
+                    direction = "📈"
         elif event_data.token_amounts_out is not None:
-            event_str += f"{remove_lp_icon} LP removed - "
+            remove_lp_label = "LP removed (Auto Convert)" if event_data.is_auto_convert else "LP removed"
+            event_str += f"{remove_lp_icon} {remove_lp_label} - "
             token_amounts = event_data.token_amounts_out
-            if token_amounts[0] > 0 and token_amounts[1] == 0:
-                direction = "📈"
-            elif token_amounts[0] == 0 and token_amounts[1] > 0:
-                direction = "📉"
+            if len(token_amounts) >= 2:
+                if token_amounts[0] > 0 and token_amounts[1] == 0:
+                    direction = "📈"
+                elif token_amounts[0] == 0 and token_amounts[1] > 0:
+                    direction = "📉"
         else:
             raise ValueError("LP event was missing token amounts")
 
