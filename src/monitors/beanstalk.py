@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from math import log
 from bots.util import *
 from data_access.contracts.erc20 import get_erc20_info
@@ -19,6 +20,178 @@ from tools.spinto import has_spinto_action_size
 from concurrent.futures import ThreadPoolExecutor
 
 from tools.util import detached_future_done
+
+
+def _hex_str(value) -> str:
+    s = value.hex() if hasattr(value, "hex") else str(value)
+    return s if s.startswith("0x") else "0x" + s
+
+
+def _topic_to_checksum_address(topic) -> str:
+    raw = _hex_str(topic)[2:].lower()
+    return Web3.toChecksumAddress("0x" + raw[-40:].zfill(40))
+
+
+def extract_auto_convert_positions(receipt):
+    """Decode AutoConvertPosition logs emitted by Beanstalk in receipt order."""
+    positions = []
+    if receipt is None or not getattr(receipt, "logs", None):
+        return positions
+
+    diamond_lower = BEANSTALK_ADDR.lower()
+    pos_sig = AUTO_CONVERT_POSITION_EVENT_SIG.lower()
+
+    for log in sorted(receipt.logs, key=lambda l: l.logIndex):
+        if log.address.lower() != diamond_lower:
+            continue
+        topics = getattr(log, "topics", None) or []
+        if len(topics) < 4 or _hex_str(topics[0]).lower() != pos_sig:
+            continue
+        data_bytes = bytes.fromhex(_hex_str(log.data)[2:])
+        stem, lp_amount, bean_amount, bdv = decode_abi(
+            ["int96", "uint256", "uint256", "uint256"], data_bytes
+        )
+        positions.append({
+            "logIndex": log.logIndex,
+            "account": _topic_to_checksum_address(topics[2]),
+            "well": _topic_to_checksum_address(topics[3]),
+            "stem": stem,
+            "lp_amount": lp_amount,
+            "bean_amount": bean_amount,
+            "bdv": bdv,
+        })
+    return positions
+
+
+def _tractor_ranges_from_receipt(receipt):
+    """Return [(start_log_index, end_log_index), ...] for Tractor executions in receipt."""
+    if receipt is None or not getattr(receipt, "logs", None):
+        return []
+
+    diamond_lower = BEANSTALK_ADDR.lower()
+    began_sig = BEANSTALK_EVENT_MAP["TractorExecutionBegan"].lower()
+    end_sig = BEANSTALK_EVENT_MAP["Tractor"].lower()
+
+    starts = {}
+    ranges = []
+    for log in sorted(receipt.logs, key=lambda l: l.logIndex):
+        if log.address.lower() != diamond_lower:
+            continue
+        topics = getattr(log, "topics", None) or []
+        if len(topics) < 4:
+            continue
+        topic0 = _hex_str(topics[0]).lower()
+        if topic0 not in (began_sig, end_sig):
+            continue
+        data_hex = _hex_str(log.data)[2:]
+        if len(data_hex) < 64:
+            continue
+        key = (_hex_str(topics[3]).lower(), int(data_hex[:64], 16))
+        if topic0 == began_sig:
+            starts.setdefault(key, []).append(log.logIndex)
+        elif topic0 == end_sig and starts.get(key):
+            start_idx = starts[key].pop(0)
+            ranges.append((start_idx, log.logIndex))
+    return ranges
+
+
+def filter_auto_convert_positions_for_slice(event_logs, positions, receipt):
+    """Scope receipt-level AutoConvertPosition entries to the current Tractor/outer slice."""
+    if not positions:
+        return []
+
+    began_logs = get_logs_by_names("TractorExecutionBegan", event_logs)
+    end_logs = get_logs_by_names("Tractor", event_logs)
+    if began_logs and end_logs:
+        slice_ranges = []
+        used_ends = set()
+        for start in began_logs:
+            for end in end_logs:
+                if end.logIndex in used_ends:
+                    continue
+                if (
+                    end.args.get("blueprintHash") == start.args.get("blueprintHash")
+                    and end.args.get("nonce") == start.args.get("nonce")
+                    and start.logIndex <= end.logIndex
+                ):
+                    slice_ranges.append((start.logIndex, end.logIndex))
+                    used_ends.add(end.logIndex)
+                    break
+        if slice_ranges:
+            return [
+                pos for pos in positions
+                if any(start <= pos["logIndex"] <= end for start, end in slice_ranges)
+            ]
+
+    tractor_ranges = _tractor_ranges_from_receipt(receipt)
+    if not tractor_ranges:
+        return list(positions)
+    return [
+        pos for pos in positions
+        if not any(start <= pos["logIndex"] <= end for start, end in tractor_ranges)
+    ]
+
+
+def consume_auto_convert_silo_logs(event_logs, positions):
+    """Remove matched AddDeposit + RemoveDeposit(s) pairs accounted for by AutoConvertPosition.
+
+    Requires both legs to match before mutating event_logs, prefers the closest preceding
+    unused deposit/withdrawal logs by logIndex, and validates withdrawal BDV.
+    """
+    matched = []
+    for pos in sorted(positions, key=lambda p: p["logIndex"]):
+        account_lower = pos["account"].lower()
+        well_lower = pos["well"].lower()
+        pos_idx = pos["logIndex"]
+
+        dep_candidates = [
+            dep_log
+            for dep_log in get_logs_by_names("AddDeposit", event_logs)
+            if dep_log.logIndex < pos_idx
+            and dep_log.args.get("account", "").lower() == account_lower
+            and dep_log.args.get("token", "").lower() == BEAN_ADDR.lower()
+            and dep_log.args.get("amount") == pos["bean_amount"]
+            and dep_log.args.get("bdv") == pos["bean_amount"]
+        ]
+        if not dep_candidates:
+            continue
+        dep_match = max(dep_candidates, key=lambda l: l.logIndex)
+
+        rem_candidates = []
+        for rem_log in get_logs_by_names(["RemoveDeposit", "RemoveDeposits"], event_logs):
+            if rem_log.logIndex >= dep_match.logIndex:
+                continue
+            if (
+                rem_log.args.get("account", "").lower() != account_lower
+                or rem_log.args.get("token", "").lower() != well_lower
+            ):
+                continue
+            if rem_log.event == "RemoveDeposit":
+                if (
+                    rem_log.args.get("stem") == pos["stem"]
+                    and rem_log.args.get("amount") == pos["lp_amount"]
+                    and rem_log.args.get("bdv") == pos["bdv"]
+                ):
+                    rem_candidates.append(rem_log)
+            else:
+                stems = list(rem_log.args.get("stems") or [])
+                amounts = list(rem_log.args.get("amounts") or [])
+                bdvs = list(rem_log.args.get("bdvs") or [])
+                if (
+                    stems == [pos["stem"]]
+                    and amounts == [pos["lp_amount"]]
+                    and bdvs == [pos["bdv"]]
+                ):
+                    rem_candidates.append(rem_log)
+
+        if not rem_candidates:
+            continue
+        rem_match = max(rem_candidates, key=lambda l: l.logIndex)
+
+        event_logs.remove(dep_match)
+        event_logs.remove(rem_match)
+        matched.append(pos)
+    return matched
 
 class BeanstalkMonitor(Monitor):
     """Monitor the Beanstalk contract for events."""
@@ -77,6 +250,27 @@ class BeanstalkMonitor(Monitor):
             # Ignore AddDeposit as a result of contract migrating silo
             remove_events_from_logs_by_name("AddDeposit", event_logs)
 
+        # Reserve Auto Convert Silo logs before Plant/Pick and ordinary Convert loops so
+        # multicalls cannot swallow Auto Convert logs into ordinary Convert or earn matching.
+        auto_convert_groups = OrderedDict()
+        auto_convert_positions = filter_auto_convert_positions_for_slice(
+            event_logs, extract_auto_convert_positions(receipt), receipt
+        )
+        if auto_convert_positions:
+            matched_positions = consume_auto_convert_silo_logs(event_logs, auto_convert_positions)
+            for pos in matched_positions:
+                key = (pos["account"].lower(), pos["well"].lower())
+                if key not in auto_convert_groups:
+                    auto_convert_groups[key] = {
+                        "logIndex": pos["logIndex"],
+                        "account": pos["account"],
+                        "well": pos["well"],
+                        "lp_amount": 0,
+                        "bean_amount": 0,
+                    }
+                auto_convert_groups[key]["lp_amount"] += pos["lp_amount"]
+                auto_convert_groups[key]["bean_amount"] += pos["bean_amount"]
+
         # For each earn (plant/pick) event log remove a corresponding AddDeposit log.
         for earn_event_log in get_logs_by_names(["Plant", "Pick"], event_logs):
             for deposit_event_log in get_logs_by_names("AddDeposit", event_logs):
@@ -100,6 +294,7 @@ class BeanstalkMonitor(Monitor):
             remove_events_from_logs_by_name("ClaimFertilizer", event_logs)
 
         # Process Convert events in batches. Multiple Convert events may emit at once, particularly with Tractor convert up.
+        convert_messages = []
         while event_in_logs("Convert", event_logs):
             # Find the first Convert event
             convert_index = None
@@ -111,15 +306,30 @@ class BeanstalkMonitor(Monitor):
             if convert_index is not None:
                 # Get all events from the beginning up to and including the Convert event
                 batch_events = event_logs[:convert_index + 1]
+                convert_log_index = batch_events[-1].logIndex
 
                 # Process the batch
                 msg, is_lambda = self.silo_conversion_str(batch_events)
                 if not is_lambda:
-                    self.msg_silo(msg)
+                    convert_messages.append((convert_log_index, msg))
 
                 # Remove the processed events from the main event_logs
                 for _ in range(convert_index + 1):
                     event_logs.pop(0)
+
+        for group in auto_convert_groups.values():
+            msg = self.silo_auto_convert_str(
+                group["account"],
+                group["well"],
+                group["lp_amount"],
+                group["bean_amount"],
+                receipt,
+            )
+            if msg:
+                convert_messages.append((group["logIndex"], msg))
+
+        for _, msg in sorted(convert_messages, key=lambda item: item[0]):
+            self.msg_silo(msg)
 
         # If no events remain, return
         if not event_logs:
@@ -350,6 +560,30 @@ class BeanstalkMonitor(Monitor):
         event_str += links_footer(event_logs[0].receipt, farmer=account)
         # Indicate whether this is lambda convert
         return event_str, add_token_addr == remove_token_addr
+
+    def silo_auto_convert_str(self, account, well_addr, lp_amount, bean_amount, receipt):
+        """Format a Silo alert for an Auto Convert position group (LP -> PINTO)."""
+        bean_client = BeanClient(block_number=receipt.blockNumber)
+        bean_price = bean_client.avg_bean_price()
+
+        _, _, remove_token_symbol, remove_decimals = get_erc20_info(well_addr).parse()
+        _, _, add_token_symbol, add_decimals = get_erc20_info(BEAN_ADDR).parse()
+
+        bdv_float = bean_to_float(bean_amount)
+        value = bdv_float * bean_price
+
+        event_str = (
+            f"🔄 ⬆️ {round_token(lp_amount, remove_decimals, well_addr)} {remove_token_symbol} "
+            f"Auto-Converted to {round_token(bean_amount, add_decimals, BEAN_ADDR)} {add_token_symbol} "
+            f"({round_num(bdv_float, 0, avoid_zero=True)} PDV)"
+        )
+        event_str += f"\n> :PINTO:📈 _{latest_pool_price_str(bean_client, BEAN_ADDR)}_"
+        if well_addr in [*WHITELISTED_WELLS, *DEWHITELISTED_WELLS]:
+            event_str += f"\n> :{remove_token_symbol.upper()}:📈 _{latest_pool_price_str(bean_client, well_addr)}_"
+
+        event_str += f"\n{value_to_emojis(value)}"
+        event_str += links_footer(receipt, farmer=account)
+        return event_str
 
     def rinse_str(self, event_logs):
         bean_client = BeanClient(block_number=event_logs[0].blockNumber)
