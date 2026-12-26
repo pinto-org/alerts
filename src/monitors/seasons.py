@@ -157,7 +157,6 @@ class SeasonsMonitor(Monitor):
         # new_farmable_beans = float(s.beanstalks[0].silo_hourly_bean_mints)
         reward_beans = sg.beanstalks[0].reward_beans
         incentive_beans = sg.beanstalks[0].incentive_beans
-        pod_rate = sg.beanstalks[0].pod_rate * 100
         price = sg.beanstalks[0].price
         delta_b = sg.beanstalks[0].delta_b
         issued_soil = sg.beanstalks[0].issued_soil
@@ -353,10 +352,13 @@ class SeasonsMonitor(Monitor):
             #     ret_string += f"\n\t📊 Totals: {round_num_abbreviated(bean_to_float(current_bdv))} PDV, {round_num(seeds_now, 3)} Seeds, {round_num(bean_to_float(current_bdv)/current_silo_bdv*100, 1)}% of Silo"
 
             # Field.
+            podline_length = self.beanstalk_latest.get_podline_length()
+            # The supply in the Pintostalk subgraph is too low, and so its Pod Rate is too high.
+            pod_rate = 100 * podline_length / supply if supply else 0
             ret_string += f"\n\n**Field**"
             ret_string += (
                 f"\n🌾 {round_num(new_pods, 0, avoid_zero=True)} Pods minted "
-                f"({round_num_abbreviated(self.beanstalk_latest.get_podline_length(), precision=3)} in Line)"
+                f"({round_num_abbreviated(podline_length, precision=3)} in Line)"
             )
             ret_string += f"\n🏞 "
             if issued_soil == 0:
