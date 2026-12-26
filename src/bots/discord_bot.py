@@ -271,6 +271,13 @@ class DiscordClient(discord.ext.commands.Bot):
         if self._chat_id_whale:
             self._channel_whale = self.get_channel(self._chat_id_whale)
 
+        # Messages for a channel that the bot cannot see are never delivered.
+        for channel_name in ("report", "peg", "seasons", "exchange", "arbitrage", "silo", "field", "market",
+                             "spectra", "gauges", "tractor", "everything", "whale"):
+            channel_id = getattr(self, f"_chat_id_{channel_name}")
+            if channel_id and getattr(self, f"_channel_{channel_name}") is None:
+                logging.error(f"The {channel_name} channel ({channel_id}) does not exist or the bot has no access to it.")
+
         # Init DM channels.
         for channel_id in self.channel_to_wallets.keys():
             self.channel_id_to_channel[channel_id] = await self.fetch_channel(channel_id)

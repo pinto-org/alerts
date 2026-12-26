@@ -1,7 +1,19 @@
 from abc import abstractmethod
 import asyncio.exceptions
+import os
+import traceback
 
 from bots.util import *
+
+def exception_location(e):
+    """
+    Describe an exception by its type and the last line of our own code that it passed through. The message of
+    the exception is left out as it can contain the RPC url, and errors are sent to a Discord channel.
+    """
+    frames = [f for f in traceback.extract_tb(e.__traceback__) if f"{os.sep}site-packages{os.sep}" not in f.filename]
+    if not frames:
+        return type(e).__name__
+    return f"{type(e).__name__} at {os.path.basename(frames[-1].filename)}:{frames[-1].lineno} in {frames[-1].name}"
 
 class Monitor:
     """Base class for monitors. Do not use directly.
@@ -73,7 +85,7 @@ class Monitor:
                 logging.warning(e, exc_info=True)
             except Exception as e:
                 logging.error(
-                    f"Unhandled exception in the {self.name} thread."
+                    f"Unhandled exception in the {self.name} thread: {exception_location(e)}"
                     f"\n**restarting the monitor**."
                 )
                 logging.warning(e, exc_info=True)
