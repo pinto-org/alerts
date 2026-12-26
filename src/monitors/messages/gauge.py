@@ -1,14 +1,14 @@
 import logging
 from bots.util import get_logs_by_names, round_num
-from constants.addresses import BEAN_ADDR, BEANSTALK_ADDR
-from constants.config import SILO_TOKENS_MAP, WHITELISTED_WELLS
+from constants.addresses import BEAN_ADDR
+from constants.config import SILO_TOKENS_MAP
 from data_access.contracts.beanstalk import BeanstalkClient
+from data_access.contracts.erc20 import get_erc20_info
 from data_access.contracts.eth_events import EthEventsClient, EventClientType
 from data_access.contracts.util import get_web3_instance, token_to_float
 from data_access.util import execute_lambdas
 from eth_abi import decode_abi
 from tools.util import get_txn_receipt
-from web3 import Web3
 
 def seasonal_gauge_str(sunrise_receipt):
     beanstalk_client = BeanstalkClient()
@@ -55,26 +55,16 @@ def get_seasons_and_blocks(current_logs):
     evt_sunrise = get_logs_by_names(["Sunrise"], current_logs)[0]
     current_season_number = evt_sunrise.args.season
 
-    # Direct eth_getLogs call to find previous Sunrise event
-    web3 = get_web3_instance()
-    sunrise_signature = Web3.keccak(text="Sunrise(uint256)").hex()
-
-    prev_sunrise_logs = web3.eth.get_logs({
-        'address': BEANSTALK_ADDR,
-        'topics': [
-            sunrise_signature,
-            Web3.toHex(Web3.toBytes(current_season_number - 1).rjust(32, b'\x00'))
-        ],
-        'fromBlock': evt_sunrise.blockNumber - 10000,
-        'toBlock': evt_sunrise.blockNumber - 1
-    })
-
-    # Extract blockNumber directly from the raw log
-    prev_sunrise_block = prev_sunrise_logs[0]['blockNumber']
+    # Right before this Sunrise, the contract still reports the block of the previous one. Do not search
+    # for it in a fixed number of blocks: the number of blocks per Season changes with the chain's block time.
+    block = evt_sunrise.blockNumber
+    prev_sunrise_block = BeanstalkClient().get_season_block(block - 1)
+    if not 0 < prev_sunrise_block < block:
+        raise ValueError(f"No Sunrise found before Season {current_season_number}")
 
     return {
         "prev": { "season": current_season_number-1, "block": prev_sunrise_block },
-        "current": { "season": current_season_number, "block": evt_sunrise.blockNumber },
+        "current": { "season": current_season_number, "block": block },
     }
 
 def seed_gauge_str(seasons_info, asset_bdvs):
@@ -82,7 +72,8 @@ def seed_gauge_str(seasons_info, asset_bdvs):
     b = seasons_info["current"]["block"]
     b_prev = seasons_info["prev"]["block"]
 
-    assets = [BEAN_ADDR, *WHITELISTED_WELLS]
+    # The assets whitelisted at this Sunrise. The whitelist can change at any time, so do not use a fixed list.
+    assets = [BEAN_ADDR, *[token for token in asset_bdvs[1] if token != BEAN_ADDR]]
     parallelized = []
     parallelized.append(lambda: beanstalk_client.get_crop_ratio(b_prev))
     parallelized.append(lambda: beanstalk_client.get_crop_ratio(b))
@@ -108,12 +99,16 @@ def seed_gauge_str(seasons_info, asset_bdvs):
 
     for i in range(len(assets)):
         asset_str = (
-            f"{SILO_TOKENS_MAP.get(assets[i].lower())}"
+            f"{SILO_TOKENS_MAP.get(assets[i].lower()) or get_erc20_info(assets[i]).symbol}"
             f"\n> {round_num(gauge_values[4 * i + 1], 3)} Seeds ({amt_change_str(gauge_values[4 * i], gauge_values[4 * i + 1], precision=3, is_percent=False, use_emoji=False)})"
         )
         # For LP: add gauge info
         if assets[i] != BEAN_ADDR:
-            bdv_pcts = [100 * (asset_bdvs[j][assets[i]] / total) for j, total in enumerate(total_lp_bdvs)]
+            # An asset that was added during the last Season has no value for the previous Sunrise.
+            bdv_pcts = [
+                100 * asset_bdvs[j].get(assets[i], 0) / total if total else 0
+                for j, total in enumerate(total_lp_bdvs)
+            ]
             asset_str += (
                 f"\n> {round_num(gauge_values[4 * i + 3], 0)} Gauge Points ({amt_change_str(gauge_values[4 * i + 2], gauge_values[4 * i + 3], precision=0, is_percent=False, use_emoji=False)})"
                 f"\n> {round_num(bdv_pcts[1], 2)}% of Deposited LP PDV ({amt_change_str(bdv_pcts[0], bdv_pcts[1], precision=2, is_percent=True, use_emoji=False)})"

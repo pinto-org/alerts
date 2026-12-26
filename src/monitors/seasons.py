@@ -6,7 +6,7 @@ from data_access.subgraphs.basin import BasinGraphClient
 from data_access.subgraphs.bean import BeanGraphClient
 from data_access.subgraphs.season_stats import silo_assets_seasonal_changes
 from monitors.messages.gauge import seasonal_gauge_str
-from monitors.monitor import Monitor
+from monitors.monitor import Monitor, exception_location
 from data_access.contracts.util import *
 from data_access.contracts.eth_events import *
 from data_access.contracts.bean import BeanClient
@@ -15,6 +15,10 @@ from data_access.subgraphs.beanstalk import BeanstalkGraphClient
 from data_access.util import *
 from constants.addresses import *
 from constants.config import *
+
+# Time to wait for the subgraphs after a Sunrise is expected, before the delay is reported as an error.
+# Reported again every Season for as long as it lasts.
+SUBGRAPH_DELAY_ALERT = 15 * 60
 
 class SeasonsMonitor(Monitor):
     def __init__(
@@ -47,13 +51,14 @@ class SeasonsMonitor(Monitor):
             seasonal_sg = self._block_and_get_season_stats()
             # A new season has begun.
             if seasonal_sg:
+                season = seasonal_sg.beanstalks[0].season
                 block = seasonal_sg.beanstalks[0].sunrise_block
                 # Get the txn hash + any flood events for this sunrise call
                 sunrise_txns = self._eth_event_client.get_log_range(block, block)
                 if len(sunrise_txns) > 0:
                     txn_hash, sunrise_logs = sunrise_txns[0].txn_hash, sunrise_txns[0].logs
 
-                    self.msg_gauges(seasonal_gauge_str(sunrise_logs[0].receipt))
+                    self._send_gauges(season, sunrise_logs[0].receipt)
 
                     seasonal_sg.beanstalks[0].sunrise_hash = txn_hash.hex()
                     seasonal_sg.beanstalks[0].well_plenty_logs = get_logs_by_names(["SeasonOfPlentyWell"], sunrise_logs)
@@ -65,10 +70,11 @@ class SeasonsMonitor(Monitor):
                             # Ensure these logs match the sunrise txn hash
                             sunrise_tx_logs = next(txn.logs for txn in sunrise_swap_logs if txn.txn_hash.hex() == seasonal_sg.beanstalks[0].sunrise_hash)
                             seasonal_sg.beanstalks[0].flood_swap_logs = get_logs_by_names(["Swap"], sunrise_tx_logs)
+                else:
+                    logging.error(f"No Sunrise transaction found in block {block}. No gauges message for Season {season}.")
 
                 # Twitter sends messages every 4 seasons, or if there is a positive delta_b
                 # This frequency can be exceeded due to redeployment that forfeits runtime variables
-                season = seasonal_sg.beanstalks[0].season
                 if (
                     not self.short_msgs
                     or (
@@ -80,6 +86,13 @@ class SeasonsMonitor(Monitor):
                     self.last_sent_season = season
                     self.msg_seasons(self.season_summary_string(seasonal_sg))
 
+    def _send_gauges(self, season, sunrise_receipt):
+        """Send the gauges message. A failure is reported, but does not prevent the Season message."""
+        try:
+            self.msg_gauges(seasonal_gauge_str(sunrise_receipt))
+        except Exception as e:
+            logging.error(f"No gauges message for Season {season}: {exception_location(e)}")
+            logging.warning(e, exc_info=True)
 
     def _wait_until_expected_sunrise(self):
         """Wait until the top of the hour where a sunrise call is expected"""
@@ -99,6 +112,7 @@ class SeasonsMonitor(Monitor):
 
         Repeatedly makes graph calls to check sunrise status.
         """
+        next_alert = time.time() + SUBGRAPH_DELAY_ALERT
         while self._thread_active:
             # Proceed once a new season is processed in each subgraph
             beanstalk_stats = self.beanstalk_graph_latest.season_stats(num_seasons=3)
@@ -107,7 +121,12 @@ class SeasonsMonitor(Monitor):
 
             beanstalk_ready = int(beanstalk_stats[0].created_at) > time.time() - SEASON_DURATION / 2
             bean_ready = beanstalk_stats[0].season == bean_stats[0].season
-            basin_ready = len(well_hourly_stats) == len([*WHITELISTED_WELLS, *DEWHITELISTED_WELLS])
+            # There may be more wells than the known ones, but all of the known wells are required.
+            missing_wells = (
+                {well.lower() for well in [*WHITELISTED_WELLS, *DEWHITELISTED_WELLS]}
+                - {stats["well"]["id"].lower() for stats in well_hourly_stats}
+            )
+            basin_ready = not missing_wells
             if (
                 self.current_season_id != beanstalk_stats[0].season
                 and beanstalk_ready and bean_ready and basin_ready
@@ -116,6 +135,14 @@ class SeasonsMonitor(Monitor):
                 logging.info(f"New season detected with id {self.current_season_id}")
                 return SeasonalData(beanstalk_stats, bean_stats, well_hourly_stats)
             logging.info(f"Sunrise blocking, waiting for subgraphs:\nbeanstalk: {beanstalk_ready}, bean: {bean_ready}, basin: {basin_ready}\n")
+            if time.time() > next_alert:
+                next_alert += SEASON_DURATION
+                logging.error(
+                    f"The Season message is more than {SUBGRAPH_DELAY_ALERT // 60} minutes late. "
+                    f"Latest Season in the subgraphs: beanstalk {beanstalk_stats[0].season} (recent: {beanstalk_ready}), "
+                    f"bean {bean_stats[0].season}, wells without an hourly snapshot: {sorted(missing_wells) or 'none'}. "
+                    f"Still waiting."
+                )
             time.sleep(5)
         return None
 

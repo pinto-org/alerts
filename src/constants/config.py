@@ -112,11 +112,11 @@ WHITELISTED_WELLS = [
     PINTO_CBETH_ADDR,
     PINTO_CBBTC_ADDR,
     PINTO_USDC_ADDR,
-    PINTO_WSTETH_ADDR,
 ]
 DEWHITELISTED_WELLS = [
     PINTO_WSOL_ADDR,
-    PINTO_WETH_ADDR
+    PINTO_WETH_ADDR,
+    PINTO_WSTETH_ADDR,
 ]
 
 # Mapping of words to their emojis (see embellish_token_emojis function)
