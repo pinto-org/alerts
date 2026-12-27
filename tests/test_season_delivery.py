@@ -35,6 +35,61 @@ class SeasonDeliveryTest(unittest.TestCase):
             watch.telegram_delivered(18394, TX)
 
     @patch("bots.check_season_delivery.requests.get")
+    def test_duplicate_current_headers_fail_even_after_a_complete_report(self, get):
+        short = "🌅 Season 18394"
+        older = HEADER.replace("18394", "18393")
+        for posts in ([HEADER, HEADER, FOOTER], [HEADER + FOOTER, short], [short, FOOTER, older, HEADER]):
+            with self.subTest(posts=posts):
+                get.return_value.content = page(*posts)
+                with self.assertRaises(watch.DuplicateSeasonHeader):
+                    watch.telegram_delivered(18394, TX)
+        get.return_value.content = page(older, older, HEADER, FOOTER, "Recap: Season 18394 has started!")
+        self.assertTrue(watch.telegram_delivered(18394, TX))
+
+    @patch("bots.check_season_delivery.requests.get")
+    def test_require_only_guaranteed_sections_of_the_current_report(self, get):
+        from bots.season_report import render
+
+        report = render(18394, TX, {}, {}, {}, {}, False)
+        get.return_value.content = page(*report)
+        self.assertTrue(watch.telegram_delivered(18394, TX))
+        # Force a real three-post split, then remove just the Group Convert post.
+        filler = "\n" + "x" * 2600
+        with patch("bots.season_report.market", return_value="🌅 Season 18394 has started!" + filler), \
+             patch("bots.season_report.group_convert", return_value="🔄 Group Convert" + filler), \
+             patch("bots.season_report.liquidity", return_value="🌊 Liquidity" + filler):
+            first, middle, last = render(18394, TX, {}, {}, {}, {}, False)
+        get.return_value.content = page(first, middle, last)
+        self.assertTrue(watch.telegram_delivered(18394, TX))
+        get.return_value.content = page(first, last)
+        self.assertFalse(watch.telegram_delivered(18394, TX))
+
+        footer = report[-1][report[-1].index('<a href="https://basescan.org/'):]
+        group = "<b>🔄 Group Convert · Cycle 1</b><br/>Decision unavailable"
+        short = "🌅 Season 18394"
+        for posts, expected in [
+            ([HEADER, group, footer], True),
+            ([short, "Group Convert details unavailable", footer], True),
+            ([HEADER, "🔄 Group Convert<br/>Details in Explorer", footer], True),
+            ([HEADER, "🌱 Gauges", footer], False),
+            ([group, HEADER, footer], False),
+            ([HEADER, footer, group], False),
+            ([HEADER, group, "🌅 Season 18395", footer], False),
+        ]:
+            with self.subTest(posts=posts):
+                get.return_value.content = page(*posts)
+                self.assertEqual(watch.telegram_delivered(18394, TX), expected)
+
+    @patch.dict(os.environ, {"DISCORD_SEASON_READER_TOKEN": ""})
+    @patch.object(watch, "confirmed_sunrise", return_value=(18394, TX, 1000))
+    @patch.object(watch.time, "time", return_value=1001)
+    @patch("bots.check_season_delivery.requests.get")
+    def test_duplicate_headers_report_a_delivery_error_even_during_grace(self, get, *_):
+        get.return_value.content = page(HEADER + FOOTER, HEADER)
+        with self.assertRaisesRegex(RuntimeError, "Telegram Seasons duplicate Season headers"):
+            watch.check()
+
+    @patch("bots.check_season_delivery.requests.get")
     def test_discord_seasons_and_gauges_checked_separately(self, get):
         def delivered(channel, content, bot=True):
             get.return_value.json.return_value = [{"content": content, "author": {"bot": bot}}]
