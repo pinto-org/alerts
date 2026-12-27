@@ -9,17 +9,17 @@
 
 ## Bots
 
-Python bots that disseminate various information to the Pinto Discord, Telegram, and Twitter accounts. 
-- [Discord](https://pinto.money/discord)
-- [Telegram (Seasons)](https://t.me/pintoseasons)
-- [Telegram (Events)](https://t.me/pintotracker)
-- [Telegram (Announcements)](https://t.me/pintoannouncements)
-- [Twitter](https://x.com/pintomoneybot)
+Follow Pinto activity on Discord and Telegram.
+
+- [Join the Pinto Discord](https://pinto.money/discord)
+- [Discord Everything](https://discord.com/channels/1308123512216748105/1395203589588385894) for contract events
+- [Telegram Seasons](https://t.me/pintoseasons) for Sunrise and Auto Convert reports
+- [Telegram Announcements](https://t.me/pintoannouncements) for project updates
 
 Included in this repo is a set of bots that disseminate information to Pinto Telegram and Discord channels.
 - **discord_bot** - Sends messages upon for various contract events, including swaps and protocol interactions.
 - **telegram_bot** - Publishes Sunrise and Group Convert reports to @pintoseasons.
-- **twitter_bot** - Similar to the above, but only sends hourly season stats.
+- **twitter_bot** - Legacy client for short Season summaries.
 - **discord_eth_bot** - Displays the current eth price and gas cost. Does not send messages.
 - **discord_price_bot** - Displays the current Pinto price and other daily statistics. Does not send messages.
 - **discord_basin_status_bot** - Displays current liquidity and trading information. Does not send messages.

@@ -6,6 +6,9 @@ from data_access.subgraphs.basin import BasinGraphClient
 from data_access.subgraphs.bean import BeanGraphClient
 from data_access.subgraphs.season_stats import silo_assets_seasonal_changes
 from monitors.messages.gauge import seasonal_gauge_str
+from monitors.messages.group_convert import WELLS, fmt
+from monitors.messages.silo import silo_totals
+from data_access import season_chain
 from monitors.monitor import Monitor, exception_location
 from data_access.contracts.util import *
 from data_access.contracts.eth_events import *
@@ -19,6 +22,21 @@ from constants.config import *
 # Time to wait for the subgraphs after a Sunrise is expected, before the delay is reported as an error.
 # Reported again every Season for as long as it lasts.
 SUBGRAPH_DELAY_ALERT = 15 * 60
+
+
+def sunrise_silo(block):
+    """Use the same block and contract reads as the Telegram Season report."""
+    for endpoint in season_chain.providers():
+        try:
+            now = season_chain.batch(endpoint, block, season_chain.silo_views(WELLS))
+            totals = silo_totals(now)
+            if totals is not None:
+                return now, totals
+        except Exception as error:
+            logging.warning("Silo read unavailable (%s)", type(error).__name__)
+    logging.warning("Incomplete Silo data at block %s. Omitting Mown Stalk.", block)
+    return {}, None
+
 
 class SeasonsMonitor(Monitor):
     def __init__(
@@ -272,11 +290,11 @@ class SeasonsMonitor(Monitor):
             prev_crop_ratio = BeanstalkClient.calc_crop_ratio(sg.beanstalks[1].beanToMaxLpGpPerBdvRatio, was_raining)
             crop_ratio_delta = crop_ratio - prev_crop_ratio
 
-            germinating_stalk = self.beanstalk_latest.get_germinating_stalk_total()
-            total_bdvs = self.beanstalk_latest.get_deposited_bdv_totals()
-            sum_bdv = sum(total_bdvs[asset] for asset in total_bdvs)
-            grown_stalk = current_silo_stalk - sum_bdv
-            grown_stalk_per_season = self.beanstalk_latest.get_avg_gs_per_bdv_per_season() * sum_bdv
+            # Keep the indexed Stalk and PDV lines if a historical RPC is unavailable.
+            silo, totals = sunrise_silo(sg.beanstalks[0].sunrise_block)
+            if totals is not None:
+                current_silo_stalk = stalk_to_float(silo["stalk"])
+                current_silo_bdv = bean_to_float(totals.pdv)
 
             ret_string += f"\n\n**Silo**"
             ret_string += f"\n🌱 {round_num(current_silo_stalk, 0)} Stalk Supply"
@@ -288,11 +306,16 @@ class SeasonsMonitor(Monitor):
             else:
                 ret_string += f"\n> 📈 {round_num(delta_stalk, 0)} increase this Season"
 
-            if germinating_stalk > 0:
-                ret_string += f"\n> ⏰ {round_num(germinating_stalk, 0)} Stalk is Germinating"
+            if silo.get("germinating"):
+                ret_string += f"\n> ⏰ {fmt(silo['germinating'], 16, 0)} Stalk is Germinating"
 
-            ret_string += f"\n🌱 {round_num(grown_stalk, 0)} total Mown Stalk ({round_num(100 * grown_stalk / current_silo_stalk, 2)}% of Stalk supply)"
-            ret_string += f"\n> 🌱 +{round_num(grown_stalk_per_season, 0)} claimable Grown Stalk this Season"
+            if totals is not None:
+                ret_string += f"\n🌱 {fmt(totals.mown, 16, 0)} total Mown Stalk"
+                if silo["stalk"]:
+                    ret_string += f" ({round_num(100 * totals.mown / silo['stalk'], 2)}% of Stalk supply)"
+                if "growth" in silo:
+                    growth = fmt(silo["growth"] * totals.active_pdv, 22, 0)
+                    ret_string += f"\n> 🌱 +{growth} claimable Grown Stalk this Season"
 
             ret_string += f"\n🏦 {round_num(current_silo_bdv, 0)} PDV in Silo"
             delta_bdv = current_silo_bdv - prev_silo_bdv
