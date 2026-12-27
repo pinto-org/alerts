@@ -4,9 +4,10 @@ from decimal import Decimal
 from html import escape
 
 from constants.addresses import BEANSTALK_ADDR, BEAN_ADDR
-from data_access.season_chain import current, post, providers, receipt, snapshot
+from data_access.season_chain import capture_supply, current, post, providers, receipt, snapshot
 from monitors.messages.group_convert import WELLS, fmt, group_convert, token
 from monitors.messages.silo import silo_totals
+from monitors.messages.sunrise import oracle_line, temperature_line
 
 
 def graph(path, query):
@@ -88,9 +89,7 @@ def market(season, logs, now, history, raining):
     if now.get("price"):
         price = now["price"][0]
         lines.append(f"💵 PINTO ${fmt(price, 6, 6)}")
-    oracles = [x for x in logs.get("WellOracle", ()) if x[0] == season]
-    if oracles:
-        lines.append(f"⚖️ Well TWAΔP {fmt(sum(x[2] for x in oracles), 6, 0, True)}")
+    lines.append("⚖️ " + oracle_line(season, logs, now))
     if "supply" in now:
         line = f"Supply {fmt(now['supply'], 6, 0)} PINTO"
         if now.get("price"):
@@ -110,8 +109,7 @@ def market(season, logs, now, history, raining):
         reward = logs["Incentivization"][0][1]
         shipped = sum(x[1] for x in logs.get("Shipped", []))
         lines.append(f"{fmt(reward+shipped+field+sold)} PINTO minted · {fmt(reward)} gm reward")
-        if shipped:
-            lines.append(f"{fmt(shipped)} PINTO shipped")
+        lines.append(f"{fmt(shipped)} PINTO shipped")
     return "\n".join(lines)
 
 
@@ -137,10 +135,7 @@ def farm(logs, now, prev, history):
     lines = ["🚜 Field & Silo"]
     if logs.get("Soil"):
         lines.append(f"Soil issued {fmt(logs['Soil'][0][1])}")
-    if "temperature" in now:
-        delta = next((v[2] for v in logs.get("TemperatureChange", []) if v[3] == 0), 0)
-        lines.append(f"Max Temperature {fmt(now['temperature'])}%"
-                     + (f" ({fmt(delta, 6, 2, True)} pp)" if delta else ""))
+    lines.append(temperature_line(logs, now))
     if "sown" in history:
         lines.append(f"{fmt(history['sown'])} PINTO Sown · {fmt(history['pods'])} Pods minted")
     if "pods" in now:
@@ -210,6 +205,7 @@ def report(last_sent=0):
             now, prev = snapshot(endpoint, block, list(WELLS))
             if not now.get("state") and not now.get("price"):
                 continue
+            now["capture_supply"] = capture_supply(endpoint, logs, now.get("supply"))
             best = (number, stamp, raining, tx, logs, now, prev)
             break
         except Exception as error:

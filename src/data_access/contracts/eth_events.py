@@ -147,7 +147,7 @@ add_event_to_dict(
     SEASON_SIGNATURES_LIST,
 )
 add_event_to_dict(
-    "SeasonOfPlentyWell(uint256,address,address,uint256)",
+    "SeasonOfPlentyWell(uint256,address,address,uint256,uint256)",
     SEASON_EVENT_MAP,
     SEASON_SIGNATURES_LIST,
 )

@@ -36,7 +36,7 @@ class BeanstalkSeasonStats:
             self.delta_beans = bean_to_float(
                 graph_seasons_response["seasons"][season_index]["deltaBeans"]
             )
-            # time weighted deltaB based from previous 2 seasons - same as from oracle - used to determine mints and soil
+            # Raw WellOracle sum, before the per-Well and global Sunrise caps.
             self.delta_b = bean_to_float(graph_seasons_response["seasons"][season_index]["deltaB"])
             self.total_beans = bean_to_float(
                 graph_seasons_response["seasons"][season_index]["beans"]
