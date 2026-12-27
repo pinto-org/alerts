@@ -28,9 +28,11 @@ SUBGRAPH_DELAY_ALERT = 15 * 60
 def sunrise_state(block, logs):
     """Keep independent Field reads even if part of the Silo snapshot fails."""
     best, totals, source = {}, None, None
+    views = season_chain.sunrise_views(WELLS)
+    views["price"] = season_chain.view("price", season_chain.PRICES, target=BEANSTALK_PRICE_ADDR)
     for endpoint in season_chain.providers():
         try:
-            now = season_chain.batch(endpoint, block, season_chain.sunrise_views(WELLS))
+            now = season_chain.batch(endpoint, block, views)
             current_totals = silo_totals(now)
             if current_totals is not None or ("temperature" in now and totals is None):
                 best, totals, source = now, current_totals, endpoint
@@ -206,7 +208,10 @@ class SeasonsMonitor(Monitor):
         else:
             reward_beans = sg.beanstalks[0].reward_beans
             incentive_beans = sg.beanstalks[0].incentive_beans
-        price = sg.beanstalks[0].price
+        # Use the same post-Sunrise price and supply as Telegram, even when a
+        # Convert changes the Well balances during the Sunrise transaction.
+        quote = silo.get("price")
+        price = fmt(quote[0], 6, 6) if quote else f"{sg.beanstalks[0].price:,.6f} (indexed)"
         delta_b = sg.beanstalks[0].delta_b
         issued_soil = sg.beanstalks[0].issued_soil
         new_pods = sg.beanstalks[1].new_pods
@@ -218,11 +223,16 @@ class SeasonsMonitor(Monitor):
 
         new_season = sg.beanstalks[0].season
         ret_string = f"⏱ Season {new_season} has started!"
-        ret_string += f"\n💵 Pinto price is ${round_num(price, 4)}"
+        ret_string += f"\n💵 Pinto price is ${price}"
         ret_string += "\n⚖️ " + oracle_line(new_season, logs, silo, delta_b)
 
         supply = bean_to_float(silo["supply"]) if "supply" in silo else get_erc20_total_supply(BEAN_ADDR, block_number=season_block)
-        ret_string += f"\n🪙 {round_num(supply, precision=0)} Pinto Supply (${round_num(supply * price, precision=0)})"
+        if quote and "supply" in silo:
+            cap = fmt(silo["supply"] * quote[0], 12, 0)
+        else:
+            unit_price = bean_to_float(quote[0]) if quote else sg.beanstalks[0].price
+            cap = round_num(supply * unit_price, precision=0)
+        ret_string += f"\n🪙 {round_num(supply, precision=0)} Pinto Supply (${cap})"
 
         # The five-field Well event includes the amount of PINTO sold.
         # Swap order in a receipt can differ or include unrelated swaps.
@@ -253,7 +263,7 @@ class SeasonsMonitor(Monitor):
         # Well info.
         wells_info = []
         for well_addr in [*WHITELISTED_WELLS, *DEWHITELISTED_WELLS]:
-            wells_info.append(self.bean_latest.get_pool_info(well_addr))
+            wells_info.append(self.bean_latest.get_pool_info(well_addr, block_number=season_block))
 
         # Sort highest liquidity wells first
         wells_info = sorted(wells_info, key=lambda x: x['liquidity'], reverse=True)
@@ -391,7 +401,7 @@ class SeasonsMonitor(Monitor):
             #     ret_string += f"\n\t📊 Totals: {round_num_abbreviated(bean_to_float(current_bdv))} PDV, {round_num(seeds_now, 3)} Seeds, {round_num(bean_to_float(current_bdv)/current_silo_bdv*100, 1)}% of Silo"
 
             # Field.
-            podline_length = self.beanstalk_latest.get_podline_length()
+            podline_length = self.beanstalk_latest.get_podline_length(block_number=season_block)
             # The supply in the Pintostalk subgraph is too low, and so its Pod Rate is too high.
             pod_rate = 100 * podline_length / supply if supply else 0
             ret_string += f"\n\n**Field**"

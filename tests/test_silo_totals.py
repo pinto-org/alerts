@@ -71,7 +71,7 @@ class SiloTotalsTest(unittest.TestCase):
 
         monitor = SimpleNamespace(short_msgs=False, beanstalk_latest=SimpleNamespace(
             is_raining=is_raining, get_token_usd_price=lambda *args, **kwargs: 1,
-            get_podline_length=lambda: 1,
+            get_podline_length=lambda block_number: 1 if block_number == block else self.fail("wrong Pod Line block"),
         ), bean_latest=SimpleNamespace(block_price=lambda **kwargs: 1))
         with patch.object(seasons, "get_erc20_total_supply", return_value=1), \
                 patch.object(seasons, "WHITELISTED_WELLS", []), \
@@ -80,11 +80,27 @@ class SiloTotalsTest(unittest.TestCase):
                 patch.object(season_chain, "batch", side_effect=[now, previous]) as read:
             result = seasons.SeasonsMonitor.season_summary_string(monitor, stats)
         if previous is None:
-            read.assert_called_once_with("test", block, season_chain.sunrise_views(WELLS))
+            expected = season_chain.sunrise_views(WELLS)
+            expected["price"] = season_chain.view("price", season_chain.PRICES, target=season_chain.BEANSTALK_PRICE_ADDR)
+            read.assert_called_once_with("test", block, expected)
         else:
             self.assertEqual([call.args[1] for call in read.call_args_list], [block, block - 18_000])
         self.assertEqual(read.call_args[0][2]["temperature"], season_chain.view("maxTemperature"))
         return result
+
+    def test_sunrise_price_and_market_cap_agree_despite_stale_index(self):
+        now = {**self.now, "supply": 10_734_901 * 10**6, "price": (54_207, 0, 0, [])}
+        with patch.object(season_chain, "capture_supply", return_value=now["supply"]):
+            discord = self.discord(now)
+        for text in (discord, market(18_396, {}, now, {}, False)):
+            self.assertIn("$0.054207", text)
+            self.assertIn("$581,907", text)
+        self.assertNotIn("indexed", discord.split("TWAΔP")[0])
+
+    def test_missing_price_labels_index_fallback_and_keeps_silo(self):
+        text = self.discord(self.now)
+        self.assertIn("Pinto price is $1.000000 (indexed)", text)
+        self.assertIn("total Mown Stalk", text)
 
     def test_changes_use_the_previous_sunrise_despite_stale_index(self):
         prior = {**self.now, "balances": [698_880 * 10**6, 300_000 * 10**6],
