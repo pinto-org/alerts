@@ -7,6 +7,24 @@ from monitors.messages.tractor_blueprints.convert_up import cancel_convert_up_st
 from monitors.messages.tractor_blueprints.sow import cancel_sow_str, execute_sow_str, publish_sow_str
 from tools.util import retryable
 
+
+def _order_label(order, execution=None):
+    """The API identifies the Blueprint, not which individual actions ran."""
+    if order.get("orderType") is not None:
+        return "unknown order"
+    labels = [order.get("blueprintType")]
+    if execution is not None:
+        info = execution.get("orderInfo") or {}
+        if (not isinstance(info, dict) or execution.get("blueprintHash") != order["blueprintHash"]
+                or info.get("orderType") is not None):
+            return "unknown order"
+        labels.append(info.get("blueprintType"))
+    labels = [label for label in labels if label is not None]
+    if labels and all(label == "MOW_PLANT_HARVEST" for label in labels):
+        return "Mow, Plant and Harvest order"
+    return "unknown order"
+
+
 def publish_requisition_str(event_log):
     blueprint_hash = f"0x{event_log.args.requisition[1].hex()}"
     order = find_tractor_order(blueprint_hash, event_log.blockNumber)
@@ -15,7 +33,7 @@ def publish_requisition_str(event_log):
     elif order['orderType'] == "CONVERT_UP":
         event_str = publish_convert_up_str(order)
     else:
-        event_str = f"🖋️🚜 Published unknown order {shorten_hash(order['blueprintHash'])}"
+        event_str = f"🖋️🚜 Published {_order_label(order)} {shorten_hash(order['blueprintHash'])}"
     event_str += links_footer(event_log.receipt, farmer=order['publisher'])
     return event_str
 
@@ -27,7 +45,7 @@ def cancel_blueprint_str(event_log):
     elif order['orderType'] == "CONVERT_UP":
         event_str = cancel_convert_up_str(order)
     else:
-        event_str = f"❌🚜 Cancelled unknown order {shorten_hash(order['blueprintHash'])}"
+        event_str = f"❌🚜 Cancelled {_order_label(order)} {shorten_hash(order['blueprintHash'])}"
     event_str += links_footer(event_log.receipt, farmer=order['publisher'])
     return event_str
 
@@ -40,7 +58,7 @@ def tractor_str(event_log):
     elif order['orderType'] == "CONVERT_UP":
         event_str = execute_convert_up_str(execution, order)
     else:
-        event_str = f"💥🚜 Executed unknown order {shorten_hash(order['blueprintHash'])}"
+        event_str = f"💥🚜 Executed {_order_label(order, execution)} {shorten_hash(order['blueprintHash'])}"
     event_str += links_footer(event_log.receipt, farmer=order['publisher'])
     return event_str
 
