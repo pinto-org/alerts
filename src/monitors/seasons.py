@@ -8,6 +8,7 @@ from data_access.subgraphs.season_stats import silo_assets_seasonal_changes
 from monitors.messages.gauge import seasonal_gauge_str
 from monitors.messages.group_convert import WELLS, fmt
 from monitors.messages.silo import silo_totals
+from monitors.messages.sunrise import oracle_line, temperature_line
 from data_access import season_chain
 from monitors.monitor import Monitor, exception_location
 from data_access.contracts.util import *
@@ -24,18 +25,24 @@ from constants.config import *
 SUBGRAPH_DELAY_ALERT = 15 * 60
 
 
-def sunrise_silo(block):
-    """Use the same block and contract reads as the Telegram Season report."""
+def sunrise_state(block, logs):
+    """Keep independent Field reads even if part of the Silo snapshot fails."""
+    best, totals, source = {}, None, None
     for endpoint in season_chain.providers():
         try:
-            now = season_chain.batch(endpoint, block, season_chain.silo_views(WELLS))
-            totals = silo_totals(now)
-            if totals is not None:
-                return now, totals
+            now = season_chain.batch(endpoint, block, season_chain.sunrise_views(WELLS))
+            current_totals = silo_totals(now)
+            if current_totals is not None or ("temperature" in now and totals is None):
+                best, totals, source = now, current_totals, endpoint
+            if totals is not None and "temperature" in best:
+                break
         except Exception as error:
-            logging.warning("Silo read unavailable (%s)", type(error).__name__)
-    logging.warning("Incomplete Silo data at block %s. Omitting Mown Stalk.", block)
-    return {}, None
+            logging.warning("Sunrise read unavailable (%s)", type(error).__name__)
+    if totals is None:
+        logging.warning("Incomplete Silo data at block %s. Omitting Mown Stalk.", block)
+    if "supply" in best:
+        best["capture_supply"] = season_chain.capture_supply(source, logs, best["supply"])
+    return best, totals
 
 
 class SeasonsMonitor(Monitor):
@@ -50,7 +57,6 @@ class SeasonsMonitor(Monitor):
         # Toggle shorter messages (must fit into <280 character safely).
         self.short_msgs = short_msgs
         self._eth_event_client = EthEventsClient([EventClientType.SEASON], install_filters=False)
-        self._eth_all_wells = EthEventsClient([EventClientType.WELL], WHITELISTED_WELLS, install_filters=False)
         self.beanstalk_latest = BeanstalkClient(block_number="latest")
         self.bean_latest = BeanClient(block_number="latest")
         self.beanstalk_graph_latest = BeanstalkGraphClient(block_number="latest")
@@ -79,15 +85,10 @@ class SeasonsMonitor(Monitor):
                     self._send_gauges(season, sunrise_logs[0].receipt)
 
                     seasonal_sg.beanstalks[0].sunrise_hash = txn_hash.hex()
-                    seasonal_sg.beanstalks[0].well_plenty_logs = get_logs_by_names(["SeasonOfPlentyWell"], sunrise_logs)
-                    seasonal_sg.beanstalks[0].field_plenty_logs = get_logs_by_names(["SeasonOfPlentyField"], sunrise_logs)
-                    if len(seasonal_sg.beanstalks[0].well_plenty_logs) > 0:
-                        # Get swap logs if there was flood plenty
-                        sunrise_swap_logs = self._eth_all_wells.get_log_range(block, block)
-                        if len(sunrise_swap_logs) > 0:
-                            # Ensure these logs match the sunrise txn hash
-                            sunrise_tx_logs = next(txn.logs for txn in sunrise_swap_logs if txn.txn_hash.hex() == seasonal_sg.beanstalks[0].sunrise_hash)
-                            seasonal_sg.beanstalks[0].flood_swap_logs = get_logs_by_names(["Swap"], sunrise_tx_logs)
+                    try:
+                        seasonal_sg.beanstalks[0].sunrise_events = season_chain.sunrise_logs(sunrise_logs[0].receipt, season)
+                    except Exception as error:
+                        logging.warning("Sunrise receipt unavailable (%s)", type(error).__name__)
                 else:
                     logging.error(f"No Sunrise transaction found in block {block}. No gauges message for Season {season}.")
 
@@ -173,14 +174,20 @@ class SeasonsMonitor(Monitor):
         # and use that value instantiate the rpc objects
 
         # new_farmable_beans = float(s.beanstalks[0].silo_hourly_bean_mints)
-        reward_beans = sg.beanstalks[0].reward_beans
-        incentive_beans = sg.beanstalks[0].incentive_beans
+        season_block = sg.beanstalks[0].sunrise_block
+        logs = getattr(sg.beanstalks[0], "sunrise_events", {})
+        silo, totals = sunrise_state(season_block, logs)
+        if logs.get("Incentivization"):
+            reward_beans = bean_to_float(sum(row[1] for row in logs.get("Shipped", ())))
+            incentive_beans = bean_to_float(logs["Incentivization"][0][1])
+        else:
+            reward_beans = sg.beanstalks[0].reward_beans
+            incentive_beans = sg.beanstalks[0].incentive_beans
         price = sg.beanstalks[0].price
         delta_b = sg.beanstalks[0].delta_b
         issued_soil = sg.beanstalks[0].issued_soil
         new_pods = sg.beanstalks[1].new_pods
         sown_beans = sg.beanstalks[1].sown_beans
-        delta_temp = sg.beanstalks[0].temperature - sg.beanstalks[1].temperature
         delta_cultivation_factor = sg.beanstalks[0].cultivation_factor - sg.beanstalks[1].cultivation_factor
 
         # Silo asset balances.
@@ -195,42 +202,34 @@ class SeasonsMonitor(Monitor):
         new_season = sg.beanstalks[0].season
         ret_string = f"⏱ Season {new_season} has started!"
         ret_string += f"\n💵 Pinto price is ${round_num(price, 4)}"
-        ret_string += f'\n⚖️ {"+" if delta_b >= 0 else ""}{round_num(delta_b, 0)} TWAΔP'
+        ret_string += "\n⚖️ " + oracle_line(new_season, logs, silo, delta_b)
 
-        supply = get_erc20_total_supply(BEAN_ADDR)
+        supply = bean_to_float(silo["supply"]) if "supply" in silo else get_erc20_total_supply(BEAN_ADDR, block_number=season_block)
         ret_string += f"\n🪙 {round_num(supply, precision=0)} Pinto Supply (${round_num(supply * price, precision=0)})"
 
-        season_block = self.beanstalk_latest.get_season_block()
-        # Flood stats
-        is_raining = self.beanstalk_latest.is_raining()
+        # The five-field Well event includes the amount of PINTO sold.
+        # Swap order in a receipt can differ or include unrelated swaps.
+        is_raining = self.beanstalk_latest.is_raining(block_number=season_block)
         rain_flood_string = ""
-        flood_beans = 0
-        if hasattr(sg.beanstalks[0], 'well_plenty_logs') and len(sg.beanstalks[0].well_plenty_logs) > 0:
+        floods = logs.get("SeasonOfPlentyWell", ())
+        flood_field_beans = bean_to_float(sum(row[0] for row in logs.get("SeasonOfPlentyField", ())))
+        flood_well_beans = bean_to_float(sum(row[4] for row in floods))
+        flood_beans = flood_field_beans + flood_well_beans
+        if flood_beans:
             pre_flood_price = self.bean_latest.block_price(block_number=season_block - 1)
             rain_flood_string += f"\n\n**It is Flooding!**"
             rain_flood_string += f"\nPinto price was {round_num(pre_flood_price, precision=4, incl_dollar=True)}"
-            flood_field_beans = 0
-            flood_well_beans = 0
-            if len(sg.beanstalks[0].field_plenty_logs) > 0:
-                log = sg.beanstalks[0].field_plenty_logs[0]
-                flood_field_beans = log.args.get('toField') / 10 ** BEAN_DECIMALS
+            if flood_field_beans:
                 rain_flood_string += f"\n{round_num(flood_field_beans, 0)} Pinto minted to the Field"
-
-            flood_breakdown = ""
-            for i in range(len(sg.beanstalks[0].well_plenty_logs)):
-                log = sg.beanstalks[0].well_plenty_logs[i]
-                token = log.args.get('token')
-                plenty_amount = log.args.get('amount')
+            if floods:
+                rain_flood_string += f"\n{round_num(flood_well_beans, 0)} Pinto minted and sold for:"
+            for _, _, asset, plenty_amount, _ in floods:
+                token = Web3.toChecksumAddress(asset)
                 erc20_info = get_erc20_info(token)
                 amount = round_token(plenty_amount, erc20_info.decimals, token)
-                value = plenty_amount * self.beanstalk_latest.get_token_usd_price(token) / 10 ** erc20_info.decimals
-                flood_breakdown += f"\n> {amount} {erc20_info.symbol} ({round_num(value, precision=0, incl_dollar=True)})"
-
-                flood_well_beans += sg.beanstalks[0].flood_swap_logs[i].args.get('amountIn') / 10 ** BEAN_DECIMALS
-
-            rain_flood_string += f"\n{round_num(flood_well_beans, 0)} Pinto minted and sold for:"
-            rain_flood_string += flood_breakdown
-            flood_beans += flood_field_beans + flood_well_beans
+                token_price = self.beanstalk_latest.get_token_usd_price(token, block_number=season_block)
+                value = plenty_amount * token_price / 10 ** erc20_info.decimals
+                rain_flood_string += f"\n> {amount} {erc20_info.symbol} ({round_num(value, precision=0, incl_dollar=True)})"
         elif is_raining:
             rain_flood_string += f"\n\n☔ **It is Raining!** ☔"
 
@@ -263,8 +262,9 @@ class SeasonsMonitor(Monitor):
             # ret_string += f"\n🪙 TWA wstETH price is ${round_num(wsteth_price, 2)} (1 wstETH = {round_num(wsteth_eth_price, 4)} ETH)"
             # Bean Supply stats.
             ret_string += f"\n\n**Supply**"
-            ret_string += f"\n🌱 :PINTO: {round_num(reward_beans + flood_beans + incentive_beans, 0, avoid_zero=True)} total Pinto minted"
-            ret_string += f"\n> ⚖️ :PINTO: {round_num(reward_beans, 0, avoid_zero=True)} TWAΔP"
+            if logs.get("Incentivization"):
+                ret_string += f"\n🌱 :PINTO: {round_num(reward_beans + flood_beans + incentive_beans, 0, avoid_zero=True)} total Pinto minted"
+            ret_string += f"\n> 🌱 :PINTO: {round_num(reward_beans, 0, avoid_zero=True)} PINTO shipped"
             if flood_beans > 0:
                 ret_string += f"\n> 🌊 :PINTO: {round_num(flood_field_beans, 0, avoid_zero=True)} minted to Field from Flood"
                 ret_string += f"\n> 🌊 :PINTO: {round_num(flood_well_beans, 0, avoid_zero=True)} minted and sold from Flood"
@@ -291,7 +291,6 @@ class SeasonsMonitor(Monitor):
             crop_ratio_delta = crop_ratio - prev_crop_ratio
 
             # Keep the indexed Stalk and PDV lines if a historical RPC is unavailable.
-            silo, totals = sunrise_silo(sg.beanstalks[0].sunrise_block)
             if totals is not None:
                 current_silo_stalk = stalk_to_float(silo["stalk"])
                 current_silo_bdv = bean_to_float(totals.pdv)
@@ -389,7 +388,7 @@ class SeasonsMonitor(Monitor):
             else:
                 ret_string += f"{round_num(issued_soil, 0, avoid_zero=True)}"
             ret_string += f" Soil in Field"
-            ret_string += f"\n🌡 {round_num(sg.beanstalks[0].temperature, 2)}% ({'+' if delta_temp >= 0 else ''}{round_num(delta_temp, 2)}%) Max Temperature"
+            ret_string += "\n🌡 " + temperature_line(logs, silo)
             ret_string += f"\n🪱 {round_num(sg.beanstalks[0].cultivation_factor, 2)}% ({'+' if delta_cultivation_factor >= 0 else ''}{round_num(delta_cultivation_factor, 2)}%) Cultivation Factor"
             ret_string += f"\n🧮 {round_num(pod_rate, 2)}% Pod Rate"
 
@@ -419,7 +418,7 @@ class SeasonsMonitor(Monitor):
             if sown_beans > 0:
                 ret_string += f"\n🚜 {round_num(sown_beans, 0, avoid_zero=True)} Pinto Sown for {round_num(new_pods, 0, avoid_zero=True)} Pods"
 
-            ret_string += f"\n🌡 {round_num(sg.beanstalks[0].temperature, 2)}% ({'+' if delta_temp >= 0 else ''}{round_num(delta_temp, 2)}%) Max Temperature"
+            ret_string += "\n🌡 " + temperature_line(logs, silo)
             # ret_string += f"\n🧮 {round_num(pod_rate, 0)}% Pod Rate"
         return ret_string
 

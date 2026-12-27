@@ -14,6 +14,9 @@ from constants.addresses import BEANSTALK_ADDR, BEANSTALK_PRICE_ADDR, BEAN_ADDR
 MULTICALL = "0xcA11bde05977b3631167028862bE2a173976CA11"
 PUBLIC_RPC = "https://base-rpc.publicnode.com"
 SUNRISE = "0x" + keccak(text="Sunrise(uint256)").hex()
+TRANSFER = "0x" + keccak(text="Transfer(address,address,uint256)").hex()
+ZERO = "0x" + "00" * 32
+WELL_ORACLE = "0x" + keccak(text="WellOracle(uint32,address,int256,bytes)").hex()
 POOL = "(address,address[2],uint256[2],uint256,uint256,uint256,uint256,int256,uint256,uint256)"
 PRICES = "(uint256,uint256,int256," + POOL + "[])"
 FLOW = ("(bool,uint8,(uint256,uint64,uint40,bool,bool),"
@@ -76,10 +79,63 @@ def receipt(endpoint, number, block):
     if (result["status"] != "0x1" or result["transactionHash"] != tx
             or result["blockHash"] != rows[0]["blockHash"] or int(result["blockNumber"], 16) != block):
         raise ValueError("Inconsistent Sunrise")
-    logs = [item for item in result["logs"] if item["address"].lower() == BEANSTALK_ADDR.lower()]
-    if [item["topics"] for item in logs if item["topics"][:1] == [SUNRISE]] != [[SUNRISE, topic]]:
+    return tx, sunrise_logs(result, number)
+
+
+def sunrise_logs(receipt, season):
+    """Accept both JSON RPC and web3.py receipts from the confirmed Sunrise."""
+    def as_hex(value):
+        return value if isinstance(value, str) else "0x" + bytes(value).hex()
+
+    logs = [{"topics": [as_hex(t) for t in item["topics"]], "data": as_hex(item["data"]),
+             "logIndex": item.get("logIndex")}
+            for item in receipt["logs"] if item["address"].lower() == BEANSTALK_ADDR.lower()]
+    if [row["topics"] for row in logs if row["topics"][:1] == [SUNRISE]] != [[SUNRISE, "0x%064x" % season]]:
         raise ValueError("Wrong Season")
-    return tx, decode_logs(logs, number)
+    decoded = decode_logs(logs, season)
+    indices = [row["logIndex"] for row in logs if row["topics"][:1] == [WELL_ORACLE]]
+    if indices and None not in indices and len(indices) == len(decoded.get("WellOracle", ())):
+        decoded["capture_index"] = min(int(i, 16) if isinstance(i, str) else i for i in indices)
+        decoded["block_hash"] = as_hex(receipt["blockHash"])
+    return decoded
+
+
+def capture_supply(endpoint, logs, end_supply):
+    """Undo changes *after* the oracle observation, including other transactions in the same block."""
+    if end_supply is None or "capture_index" not in logs:
+        return None
+    try:
+        transfers = rpc(endpoint, "eth_getLogs", [{
+            "address": BEAN_ADDR, "blockHash": logs["block_hash"], "topics": [TRANSFER],
+        }])
+        supply = end_supply
+        minted = 0
+        seen = set()
+        for row in transfers:
+            if (row.get("removed") or row["blockHash"] != logs["block_hash"]
+                    or row["address"].lower() != BEAN_ADDR.lower() or row["topics"][0] != TRANSFER):
+                raise ValueError("Inconsistent transfer log")
+            index = int(row["logIndex"], 16)
+            if index in seen:
+                raise ValueError("Duplicate transfer log")
+            seen.add(index)
+            if index <= logs["capture_index"]:
+                continue
+            _, sender, recipient = row["topics"]
+            if sender == ZERO:
+                minted += int(row["data"], 16)
+            elif recipient == ZERO:
+                supply += int(row["data"], 16)
+        # An incomplete provider response must not turn the post-mint supply into the cap basis.
+        expected = sum(row[i] for name, i in (
+            ("Incentivization", 1), ("Shipped", 1), ("SeasonOfPlentyWell", 4), ("SeasonOfPlentyField", 0)
+        ) for row in logs.get(name, ()))
+        if not expected <= minted <= supply:
+            raise ValueError("Inconsistent Sunrise mints")
+        return supply - minted
+    except Exception as error:
+        logging.warning("Oracle supply unavailable (%s)", type(error).__name__)
+        return None
 
 
 # All indexed arguments of these events precede their data. Keep the full wire
@@ -126,8 +182,13 @@ def decode_logs(logs, season):
         try:
             if len(topics) != indexed + 1:
                 raise ValueError("Unexpected topic count")
-            raw = bytes.fromhex("".join(t[2:] for t in topics[1:]) + item["data"][2:])
-            values = decode_abi(types, raw)
+            # Offsets in dynamic fields (WellOracle.bytes) start at the event
+            # data, excluding the indexed topics.
+            indexed_data = bytes.fromhex("".join(t[2:] for t in topics[1:]))
+            values = decode_abi(types[:indexed], indexed_data) if indexed else ()
+            values += decode_abi(types[indexed:], bytes.fromhex(item["data"][2:]))
+            if name in ("WellOracle", "TemperatureChange", "Shipped", "SeasonOfPlentyWell") and values[0] != season:
+                continue
             if name.startswith("AutoConvert") and name not in ("AutoConvertPosition", "AutoConvertEnded", "AutoConvertFlowSample"):
                 if values[1] != season:
                     continue
@@ -158,13 +219,16 @@ def view(name, output="uint256", types=(), args=(), target=BEANSTALK_ADDR):
     return target, calldata(name, types, args), output
 
 
-def silo_views(known_wells=None):
+def sunrise_views(known_wells=None):
     specs = {
         "tokens": view("getWhitelistedTokens", "address[]"),
         "balances": view("getTotalSiloDepositedBdv", "uint256[]"),
         "stalk": view("totalStalk"),
     }
     if known_wells is not None:
+        specs["temperature"] = view("maxTemperature")
+        specs["supply"] = view("totalSupply", target=BEAN_ADDR)
+        specs["oracle_wells"] = view("getWhitelistedWellLpTokens", "address[]")
         specs["germinating"] = view("getTotalGerminatingStalk")
         specs["growth"] = view("getAverageGrownStalkPerBdvPerSeason")
         for well in known_wells:
@@ -174,7 +238,7 @@ def silo_views(known_wells=None):
 
 def gauge_views(known_wells=None):
     return {
-        **silo_views(known_wells),
+        **sunrise_views(known_wells),
         "crop": view("getBeanToMaxLpGpPerBdvRatioScaled"),
         "cultivation": view("getGaugeValue", "bytes", ["uint8"], [0]),
         "cultivation_data": view("getGaugeData", "bytes", ["uint8"], [0]),
@@ -188,8 +252,6 @@ def snapshot(endpoint, block, known_wells):
     base.update({
         "price": view("price", PRICES, target=BEANSTALK_PRICE_ADDR),
         "pools": view("priceForWells", PRICES, ["address[]"], [known_wells], BEANSTALK_PRICE_ADDR),
-        "supply": view("totalSupply", target=BEAN_ADDR),
-        "temperature": view("maxTemperature"),
         "pods": view("totalUnharvestable", "uint256", ["uint256"], [0]),
         "state": view("getAutoConvertState", "(bool,bool,bool,uint32,uint32,uint32,uint32,uint256,address[])"),
         "flow": view("getAutoConvertFlowState", FLOW),
