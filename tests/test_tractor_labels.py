@@ -1,0 +1,66 @@
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("RPC_URL", "localhost:8545")
+os.environ.setdefault("ENS_RPC_URL", "http://localhost:8545")
+
+from monitors.messages import tractor
+
+
+class TractorLabelsTest(unittest.TestCase):
+    def setUp(self):
+        digest = bytes.fromhex("12" * 32)
+        self.event = SimpleNamespace(
+            args=SimpleNamespace(requisition=(None, digest), blueprintHash=digest, nonce=7),
+            receipt=object(), blockNumber=75_000_001,
+        )
+        self.order = {"blueprintHash": "0x" + digest.hex(), "orderType": None, "publisher": "farmer"}
+        self.execution = {"blueprintHash": self.order["blueprintHash"], "nonce": "7", "orderInfo": {"orderType": None}}
+
+    def render(self, formatter):
+        with patch.object(tractor, "find_tractor_order", return_value=self.order) as get_order, \
+                patch.object(tractor, "find_tractor_execution", return_value=self.execution) as get_execution, \
+                patch.object(tractor, "links_footer", return_value=" [links]") as footer:
+            text = formatter(self.event)
+        get_order.assert_called_once_with(self.order["blueprintHash"], self.event.blockNumber)
+        if formatter is tractor.tractor_str:
+            get_execution.assert_called_once_with(self.order["blueprintHash"], 7, self.event.blockNumber)
+        else:
+            get_execution.assert_not_called()
+        footer.assert_called_once_with(self.event.receipt, farmer="farmer")
+        self.assertTrue(text.endswith(" [links]"))
+        return text
+
+    def test_publication_cancellation_and_execution_use_the_order_label(self):
+        self.order["blueprintType"] = "MOW_PLANT_HARVEST"
+        for formatter, verb in ((tractor.publish_requisition_str, "Published"),
+                                (tractor.cancel_blueprint_str, "Cancelled"), (tractor.tractor_str, "Executed")):
+            with self.subTest(verb=verb):
+                self.assertIn(f"{verb} Mow, Plant and Harvest order 0x1212...1212", self.render(formatter))
+
+    def test_execution_can_use_the_label_from_the_joined_order(self):
+        self.execution["orderInfo"]["blueprintType"] = "MOW_PLANT_HARVEST"
+        self.assertIn("Executed Mow, Plant and Harvest order", self.render(tractor.tractor_str))
+        self.execution["blueprintHash"] = "0x" + "ff" * 32
+        self.assertIn("Executed unknown order", self.render(tractor.tractor_str))
+
+    def test_missing_unrecognized_or_conflicting_types_stay_unknown(self):
+        for order in ({}, {"blueprintType": "OTHER"}, {"blueprintType": []}, {"data": "0xa58acd60"},
+                      {"orderType": "OTHER", "blueprintType": "MOW_PLANT_HARVEST"}):
+            with self.subTest(order=order):
+                with patch.dict(self.order, order):
+                    for formatter in (tractor.publish_requisition_str, tractor.cancel_blueprint_str, tractor.tractor_str):
+                        self.assertIn("unknown order", self.render(formatter))
+        self.order["blueprintType"] = "MOW_PLANT_HARVEST"
+        self.execution["orderInfo"]["blueprintType"] = "OTHER"
+        self.assertIn("Executed unknown order", self.render(tractor.tractor_str))
+
+    def test_existing_order_formatters_keep_precedence(self):
+        for order_type, method in (("SOW", "sow"), ("CONVERT_UP", "convert_up")):
+            self.order.update(orderType=order_type, blueprintType="MOW_PLANT_HARVEST")
+            for verb, formatter in (("publish", tractor.publish_requisition_str),
+                                    ("cancel", tractor.cancel_blueprint_str), ("execute", tractor.tractor_str)):
+                with patch.object(tractor, f"{verb}_{method}_str", return_value="original"):
+                    self.assertEqual("original [links]", self.render(formatter))
