@@ -17,6 +17,9 @@ from concurrent.futures import ThreadPoolExecutor, wait, ALL_COMPLETED
 from eth_abi import decode_abi
 
 from tools.combined_actions import withdraw_sow_info
+from tools.redemptions import redemptions_by_withdrawal
+
+
 class WellEventData:
     def __init__(
         self,
@@ -388,11 +391,21 @@ class WellsMonitor(Monitor):
         is_convert = event_sig_in_receipt(BEANSTALK_EVENT_MAP["Convert"], event_logs[0].receipt)
         to_tg = self.bean_reporting is False or not is_convert 
 
+        # Discord mirrors Silo and Exchange to Everything. The Silo monitor
+        # reports each matched redemption once, including the actual output.
+        redemption_indices = set()
+        if self.bean_reporting:
+            redemption_indices = {
+                r.well_index for r in redemptions_by_withdrawal(event_logs[0].receipt).values()
+            }
         individual_evts: List[WellEventData] = []
         prev_log_index = {}
         for event_log in event_logs:
             address = event_log.get("address")
             if address in self.pool_addresses:
+                if event_log.logIndex in redemption_indices:
+                    prev_log_index[address] = event_log.logIndex
+                    continue
                 if address not in prev_log_index:
                     prev_log_index[address] = -1
                 event_data = parse_event_data(
