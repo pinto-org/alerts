@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault("RPC_URL", "localhost:8545")
 os.environ.setdefault("ENS_RPC_URL", "http://localhost:8545")
 
-from eth_abi import encode_abi
+from eth_abi import encode as encode_abi
 from hexbytes import HexBytes
 from web3 import Web3
 from web3.datastructures import AttributeDict

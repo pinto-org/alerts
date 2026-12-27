@@ -109,7 +109,7 @@ class SeasonsMonitor(Monitor):
 
                     self._send_gauges(season, sunrise_logs[0].receipt)
 
-                    seasonal_sg.beanstalks[0].sunrise_hash = txn_hash.hex()
+                    seasonal_sg.beanstalks[0].sunrise_hash = txn_hash.to_0x_hex()
                     try:
                         seasonal_sg.beanstalks[0].sunrise_events = season_chain.sunrise_logs(sunrise_logs[0].receipt, season)
                     except Exception as error:
@@ -251,7 +251,7 @@ class SeasonsMonitor(Monitor):
             if floods:
                 rain_flood_string += f"\n{round_num(flood_well_beans, 0)} Pinto minted and sold for:"
             for _, _, asset, plenty_amount, _ in floods:
-                token = Web3.toChecksumAddress(asset)
+                token = Web3.to_checksum_address(asset)
                 erc20_info = get_erc20_info(token)
                 amount = round_token(plenty_amount, erc20_info.decimals, token)
                 token_price = self.beanstalk_latest.get_token_usd_price(token, block_number=season_block)

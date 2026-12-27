@@ -26,7 +26,7 @@ def _order_label(order, execution=None):
 
 
 def publish_requisition_str(event_log):
-    blueprint_hash = f"0x{event_log.args.requisition[1].hex()}"
+    blueprint_hash = f"0x{event_log.args.requisition.blueprintHash.hex()}"
     order = find_tractor_order(blueprint_hash, event_log.blockNumber)
     if order['orderType'] == "SOW":
         event_str = publish_sow_str(order)

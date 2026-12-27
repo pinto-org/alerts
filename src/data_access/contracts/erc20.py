@@ -1,5 +1,7 @@
 import logging
 
+from web3 import Web3
+
 from constants.config import ERC20_TRANSFER_EVENT_SIG, SILO_TOKENS_MAP
 from data_access.contracts.util import call_contract_function_with_retry, get_erc20_contract, token_to_float
 
@@ -31,11 +33,11 @@ def get_erc20_total_supply(addr, block_number="latest"):
 
 def get_amount_minted(token, receipt):
     """Gets the total amount of token which was minted in the given transaction receipt"""
-    return sum(int(log.data, 16) for log in get_mint_logs(token, receipt))
+    return sum(Web3.to_int(log.data) for log in get_mint_logs(token, receipt))
 
 def get_amount_burned(token, receipt):
     """Gets the total amount of token which was burned in the given transaction receipt"""
-    return sum(int(log.data, 16) for log in get_burn_logs(token, receipt))
+    return sum(Web3.to_int(log.data) for log in get_burn_logs(token, receipt))
 
 def get_mint_logs(token, receipt):
     """Gets all logs corresponding to token mints"""
@@ -49,8 +51,8 @@ def _get_transfer_null_logs(token, receipt, null_topic_index):
     """Gets the total amount of token which was transferred from or to the null address in the given transaction receipt"""
     logs = []
     for log in receipt.logs:
-        if log.address == token and log.topics[0].hex() == ERC20_TRANSFER_EVENT_SIG:
-            if log.topics[null_topic_index].hex().replace("0", "") == "x":
+        if log.address == token and log.topics[0].to_0x_hex() == ERC20_TRANSFER_EVENT_SIG:
+            if int.from_bytes(log.topics[null_topic_index], "big") == 0:
                 logs.append(log)
     return logs
 

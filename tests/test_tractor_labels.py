@@ -13,7 +13,7 @@ class TractorLabelsTest(unittest.TestCase):
     def setUp(self):
         digest = bytes.fromhex("12" * 32)
         self.event = SimpleNamespace(
-            args=SimpleNamespace(requisition=(None, digest), blueprintHash=digest, nonce=7),
+            args=SimpleNamespace(requisition=SimpleNamespace(blueprintHash=digest), blueprintHash=digest, nonce=7),
             receipt=object(), blockNumber=75_000_001,
         )
         self.order = {"blueprintHash": "0x" + digest.hex(), "orderType": None, "publisher": "farmer"}

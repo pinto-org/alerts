@@ -1,5 +1,8 @@
 import datetime
 import re
+
+from web3 import Web3
+
 from bots.util import round_num, round_token, value_to_emojis
 from data_access.contracts.bean import BeanClient
 from data_access.contracts.erc20 import get_amount_burned, get_amount_minted, get_burn_logs, get_erc20_info, get_mint_logs
@@ -74,7 +77,7 @@ def spectra_pool_str(event_log, spectra_pool):
             controller = topic_to_address(get_burn_logs(spectra_pool.yt, event_log.receipt)[0].topics[1])
             # Identify how much ibt is sent where the receiver is neither PT nor the pool (goes to user or is burned)
             ibt_from_controller = get_erc20_transfer_logs(spectra_pool.ibt, event_log.receipt, sender=controller)
-            base_ibt_amount = int([log for log in ibt_from_controller if topic_to_address(log.topics[2]) not in [spectra_pool.pt, spectra_pool.pool]][0].data, 16)
+            base_ibt_amount = Web3.to_int([log for log in ibt_from_controller if topic_to_address(log.topics[2]) not in [spectra_pool.pt, spectra_pool.pool]][0].data)
             base_ibt_amount_str = f"{round_token(base_ibt_amount, ibt_erc20_info.decimals, ibt_erc20_info.addr)} {ibt_erc20_info.symbol}"
             value = ibt_price * token_to_float(base_ibt_amount, ibt_erc20_info.decimals)
 
@@ -84,7 +87,7 @@ def spectra_pool_str(event_log, spectra_pool):
             controller = topic_to_address(get_mint_logs(spectra_pool.yt, event_log.receipt)[0].topics[2])
             # Identify how much ibt is received where the sender is neither PT nor the pool (comes from user or a new mint)
             ibt_from_controller = get_erc20_transfer_logs(spectra_pool.ibt, event_log.receipt, recipient=controller)
-            base_ibt_amount = int([log for log in ibt_from_controller if topic_to_address(log.topics[1]) not in [spectra_pool.pt, spectra_pool.pool]][0].data, 16)
+            base_ibt_amount = Web3.to_int([log for log in ibt_from_controller if topic_to_address(log.topics[1]) not in [spectra_pool.pt, spectra_pool.pool]][0].data)
             base_ibt_amount_str = f"{round_token(base_ibt_amount, ibt_erc20_info.decimals, ibt_erc20_info.addr)} {ibt_erc20_info.symbol}"
             value = ibt_price * token_to_float(base_ibt_amount, ibt_erc20_info.decimals)
 

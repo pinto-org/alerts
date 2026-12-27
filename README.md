@@ -29,7 +29,7 @@ Underlying each of these bots is a set of monitors. Each monitor is designed suc
 This project is forked from Beanstalk. The original project can be found [here](https://github.com/BeanstalkFarms/Beanstalk-Py). The structure of this project is kept similar to the original - from a technical perspective this will allow either repository to benefit from future developments to the other. There are other bots in this repository that are unused by Pinto.
 
 ### Running locally
-First, install the necessary requirements using `pip3.8 install -r requirements.txt`.
+First, install the necessary requirements using `pip3.11 install -r requirements.txt`.
 
 Create an `.env.dev` file using the provided example and place your varaibles there. Then, execute `./dev.sh <module>`. For example, to run the main set of bots, execute `./dev.sh bots.discord_bot`.
 

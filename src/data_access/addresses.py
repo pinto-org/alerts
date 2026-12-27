@@ -1,14 +1,37 @@
 import re
 from constants.config import ENS_RPC_URL
 from tools.util import retryable
+from ens.utils import address_to_reverse_domain, is_none_or_zero_address, raw_name_to_hash
 from web3 import Web3
 
 # ENS is always eth mainnet, needs separate Web3 instance
 w3 = Web3(Web3.HTTPProvider(ENS_RPC_URL))
 
+RESOLVER_NAME_ABI = [
+    {
+        "type": "function",
+        "name": "name",
+        "stateMutability": "view",
+        "inputs": [{"name": "node", "type": "bytes32"}],
+        "outputs": [{"name": "", "type": "string"}],
+    }
+]
+
+def reverse_record(address):
+    """Return the name in the ENS reverse record of an address, or None.
+
+    w3.ens.name() is stricter: it returns no name if the name does not resolve back to the address.
+    """
+    node = raw_name_to_hash(address_to_reverse_domain(address))
+    resolver = w3.ens.ens.functions.resolver(node).call()
+    if is_none_or_zero_address(resolver):
+        return None
+    name = w3.eth.contract(address=resolver, abi=RESOLVER_NAME_ABI).functions.name(node).call()
+    return None if is_none_or_zero_address(name) else name
+
 @retryable()
 def format_address_ens(address, sanitize=False):
-    name = w3.ens.name(address)
+    name = reverse_record(address)
     if name is None:
         return shorten_hash(address)
 
