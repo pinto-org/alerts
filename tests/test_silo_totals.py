@@ -52,7 +52,7 @@ class SiloTotalsTest(unittest.TestCase):
         self.now["stalk"] += 9
         self.assertEqual(silo_totals(self.now).mown, 32_747_951 * 10**16 - 10**10 + 9)
 
-    def discord(self, now, logs=None):
+    def discord(self, now, logs=None, previous=None):
         block = 75_000_000
         row = SimpleNamespace(
             season=18_393, sunrise_block=block, reward_beans=0, incentive_beans=0, price=1,
@@ -61,19 +61,83 @@ class SiloTotalsTest(unittest.TestCase):
             beanToMaxLpGpPerBdvRatio=0, l2sr=0, crosses=0, deltaCrosses=0,
         )
         stats = SimpleNamespace(beanstalks=[row]*3, beans=[row]*2, well=[])
+        if previous is not None:
+            stats.beanstalks[1] = SimpleNamespace(**{**vars(row), "season": row.season - 1,
+                                                     "sunrise_block": block - 18_000})
+        def is_raining(block_number):
+            if block_number < block and isinstance(previous, Exception):
+                raise previous
+            return False
+
         monitor = SimpleNamespace(short_msgs=False, beanstalk_latest=SimpleNamespace(
-            is_raining=lambda **kwargs: False, get_token_usd_price=lambda *args, **kwargs: 1,
-            get_podline_length=lambda: 1,
+            is_raining=is_raining, get_token_usd_price=lambda *args, **kwargs: 1,
+            get_podline_length=lambda block_number: 1 if block_number == block else self.fail("wrong Pod Line block"),
         ), bean_latest=SimpleNamespace(block_price=lambda **kwargs: 1))
         with patch.object(seasons, "get_erc20_total_supply", return_value=1), \
                 patch.object(seasons, "WHITELISTED_WELLS", []), \
                 patch.object(seasons, "DEWHITELISTED_WELLS", []), \
                 patch.object(season_chain, "providers", return_value=["test"]), \
-                patch.object(season_chain, "batch", return_value=now) as read:
+                patch.object(season_chain, "batch", side_effect=[now, previous]) as read:
             result = seasons.SeasonsMonitor.season_summary_string(monitor, stats)
-        read.assert_called_once_with("test", block, season_chain.sunrise_views(WELLS))
+        if previous is None:
+            expected = season_chain.sunrise_views(WELLS)
+            expected["price"] = season_chain.view("price", season_chain.PRICES, target=season_chain.BEANSTALK_PRICE_ADDR)
+            read.assert_called_once_with("test", block, expected)
+        else:
+            self.assertEqual([call.args[1] for call in read.call_args_list], [block, block - 18_000])
         self.assertEqual(read.call_args[0][2]["temperature"], season_chain.view("maxTemperature"))
         return result
+
+    def test_sunrise_price_and_market_cap_agree_despite_stale_index(self):
+        now = {**self.now, "supply": 10_734_901 * 10**6, "price": (54_207, 0, 0, [])}
+        with patch.object(season_chain, "capture_supply", return_value=now["supply"]):
+            discord = self.discord(now)
+        for text in (discord, market(18_396, {}, now, {}, False)):
+            self.assertIn("$0.054207", text)
+            self.assertIn("$581,907", text)
+        self.assertNotIn("indexed", discord.split("TWAΔP")[0])
+
+    def test_missing_price_labels_index_fallback_and_keeps_silo(self):
+        text = self.discord(self.now)
+        self.assertIn("Pinto price is $1.000000 (indexed)", text)
+        self.assertIn("total Mown Stalk", text)
+
+    def test_changes_use_the_previous_sunrise_despite_stale_index(self):
+        prior = {**self.now, "balances": [698_880 * 10**6, 300_000 * 10**6],
+                 "stalk": self.now["stalk"] - 1_220 * 10**16}
+        telegram = farm({}, self.now, prior, {})
+        discord = self.discord(self.now, previous=prior)
+        self.assertIn("Stalk 33,848,406 (+1,220)", telegram)
+        self.assertIn("Whitelisted PDV 1,000,000 (+1,120)", telegram)
+        self.assertIn("1,220 increase this Season", discord)
+        self.assertIn("1,120 increase this Season", discord)
+
+    def test_total_pdv_counts_inactive_deposit_changes_and_uses_contract_precision(self):
+        inactive = "pdv:" + PINTO_WSTETH_ADDR.lower()
+        prior = {**self.now, inactive: self.now[inactive] + 5 * 10**6,
+                 "stalk": self.now["stalk"] - 1}
+        result = self.discord(self.now, previous=prior)
+        self.assertIn("5 decrease this Season", result)
+        self.assertIn("<1 increase this Season", result)
+
+    def test_no_delta_for_nonconsecutive_seasons(self):
+        with patch.object(season_chain, "batch") as batch:
+            prior = seasons.previous_silo(SimpleNamespace(season=18_395, sunrise_block=75_000_000),
+                                          SimpleNamespace(season=18_393, sunrise_block=74_964_000))
+        batch.assert_not_called()
+        self.assertIsNone(prior)
+
+    def test_unavailable_history_keeps_totals_without_mixed_source_changes(self):
+        for prior in ({}, RuntimeError("history unavailable")):
+            with self.subTest(prior=prior):
+                result = self.discord(self.now, previous=prior)
+                self.assertIn("1,100,455 PDV in Silo", result)
+                self.assertIn("32,747,951 total Mown Stalk", result)
+                self.assertIn("Liquidity to Supply Ratio", result)
+                self.assertIn("Crop Ratio", result)
+                self.assertNotIn("increase this Season", result)
+                self.assertNotIn("decrease this Season", result)
+                self.assertNotIn("No change this Season", result)
 
     def test_both_channels_report_the_same_totals_at_sunrise(self):
         telegram = farm({}, self.now, {}, {})
