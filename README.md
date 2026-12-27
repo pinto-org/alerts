@@ -45,6 +45,14 @@ The Telegram process is `bots.telegram_bot` in `ENABLED_MODULES`. It uses the ex
 
 On startup the publisher checks the current hour only. It uses the Sunrise transaction for Group Convert decisions, positions, and Well amounts, and the Sunrise block for policy, flow, queue and gauge views. The three subgraphs supply optional historical activity. The configured provider is preferred, with public Base RPC fallback. The publisher stores its last acknowledged Season and multi-part delivery progress in the mounted `logs/pinto-seasons-prod.json`. Keep this volume across restarts. A network timeout after Telegram accepts a message but before acknowledgement can cause a retry.
 
+### Independent Season delivery check
+
+Run `PYTHONPATH=src python -m bots.check_season_delivery` to check delivery without publishing. The **Season delivery** workflow runs off the bot host at minutes 23 and 48 of each hour. It checks the confirmed Base Sunrise against the public Telegram Season heading and final BaseScan transaction link, including split reports. A missing or incomplete report after 15 minutes fails the job. An unreadable feed or an unconfirmed Sunrise also fails, with a separate explanation. A late GitHub runner checks the current hour only.
+
+For Discord coverage, set the optional Actions secret `DISCORD_SEASON_READER_TOKEN` on the default branch using a separate observer with View Channel, Read Message History and Message Content access for Seasons and Gauges. It needs no send permission. The check verifies the Season and Sunrise transaction in Seasons and the corresponding Seed Gauge heading in Gauges. Missing reader credentials produce an explicit unchecked warning. The scheduled check never reads a publisher token.
+
+Subscribe to failed workflow runs for notifications. Check BaseScan and the affected channel before retrying a publication. This check sends no messages, retries no posts and cannot detect a stopped Actions scheduler.
+
 ## License
 
 [MIT](https://github.com/pinto-org/alerts/blob/main/LICENSE.txt)
