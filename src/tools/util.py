@@ -4,7 +4,7 @@ from hexbytes.main import HexBytes
 import logging
 import os
 import time
-from web3 import Web3, WebsocketProvider
+from web3 import LegacyWebSocketProvider, Web3
 from web3.datastructures import AttributeDict
 from web3.logs import DISCARD
 
@@ -12,7 +12,7 @@ from datetime import datetime
 
 
 URL = "wss://" + os.environ["RPC_URL"]
-web3 = Web3(WebsocketProvider(URL, websocket_timeout=60))
+web3 = Web3(LegacyWebSocketProvider(URL, websocket_timeout=60))
 
 
 def noop(*args, **kwargs):
@@ -32,7 +32,7 @@ def format_log_str(log, indent=0):
         if isinstance(value, AttributeDict):
             str_value = f"\n{format_log_str(value, 2)}"
         elif isinstance(value, HexBytes):
-            str_value = value.hex()
+            str_value = value.to_0x_hex()
         else:
             str_value = str(value)
         item_str = f'{" " * indent}{key}: {str_value}'

@@ -12,7 +12,7 @@ from data_access.contracts.beanstalk import BeanstalkClient
 from data_access.util import *
 from constants.addresses import *
 from constants.config import *
-from eth_abi import decode_abi
+from eth_abi import decode as decode_abi
 
 from tools.combined_actions import withdraw_sow_info
 from tools.redemptions import redemptions_by_withdrawal
@@ -30,7 +30,7 @@ def _hex_str(value) -> str:
 
 def _topic_to_checksum_address(topic) -> str:
     raw = _hex_str(topic)[2:].lower()
-    return Web3.toChecksumAddress("0x" + raw[-40:].zfill(40))
+    return Web3.to_checksum_address("0x" + raw[-40:].zfill(40))
 
 
 def extract_auto_convert_positions(receipt):
@@ -229,7 +229,7 @@ class BeanstalkMonitor(Monitor):
                     try:
                         self._handle_txn_logs(txn_pair.logs)
                     except Exception as e:
-                        logging.info(f"\n\n=> Exception during processing of txnHash {txn_pair.txn_hash.hex()}\n")
+                        logging.info(f"\n\n=> Exception during processing of txnHash {txn_pair.txn_hash.to_0x_hex()}\n")
                         raise
 
     def _handle_txn_logs(self, event_logs):
@@ -245,7 +245,7 @@ class BeanstalkMonitor(Monitor):
         tractor_logs = get_logs_by_names(["PublishRequisition", "CancelBlueprint", "Tractor"], event_logs)
         if tractor_logs:
             future = self.tractor_executor.submit(self.handle_tractor_logs, tractor_logs)
-            future.add_done_callback(detached_future_done(receipt.transactionHash.hex()))
+            future.add_done_callback(detached_future_done(receipt.transactionHash.to_0x_hex()))
 
         if event_in_logs("L1DepositsMigrated", event_logs):
             # Ignore AddDeposit as a result of contract migrating silo
@@ -295,7 +295,7 @@ class BeanstalkMonitor(Monitor):
                     event_logs.remove(deposit_event_log)
                     # At most allow 1 match.
                     logging.info(
-                        f"Ignoring a {earn_event_log.event} AddDeposit event {receipt.transactionHash.hex()}"
+                        f"Ignoring a {earn_event_log.event} AddDeposit event {receipt.transactionHash.to_0x_hex()}"
                     )
                     break
 
@@ -466,7 +466,7 @@ class BeanstalkMonitor(Monitor):
             if abs(effective_temp - max_temp) < 0.01:
                 effective_temp = max_temp
                 is_morning = False
-            is_tractor = bool(self.beanstalk_contract.events["Tractor"]().processReceipt(event_log.receipt, errors=DISCARD))
+            is_tractor = bool(self.beanstalk_contract.events["Tractor"]().process_receipt(event_log.receipt, errors=DISCARD))
 
             emoji = "🚜" if is_tractor else "⛏️"
             event_str += (

@@ -160,7 +160,12 @@ _thread_local = threading.local()
 def get_web3_instance():
     """Get an instance of web3 lib. Creates a new instance per thread if one doesn't exist."""
     if not hasattr(_thread_local, 'web3_instance'):
-        _thread_local.web3_instance = Web3(CountingHTTPProvider(RPC_URL))
+        # web3 asks for the chain id twice per contract call. Send that request once; the counts include the rest.
+        _thread_local.web3_instance = Web3(
+            CountingHTTPProvider(
+                RPC_URL, cache_allowed_requests=True, cacheable_requests={"eth_chainId"}
+            )
+        )
     return _thread_local.web3_instance
 
 def get_well_contract(address, web3=get_web3_instance()):
@@ -193,17 +198,17 @@ def get_fertilizer_contract(web3=get_web3_instance()):
 
 def get_erc20_contract(address, web3=get_web3_instance()):
     """Get a web3.eth.contract object for a standard ERC20 token contract."""
-    address = web3.toChecksumAddress(address.lower())
+    address = web3.to_checksum_address(address.lower())
     return web3.eth.contract(address=address, abi=erc20_abi)
 
 def get_erc1155_contract(address, web3=get_web3_instance()):
     """Get a web3.eth.contract object for a standard ERC1155 token contract."""
-    address = web3.toChecksumAddress(address.lower())
+    address = web3.to_checksum_address(address.lower())
     return web3.eth.contract(address=address, abi=erc1155_abi)
 
 def get_curve_spectra_contract(address, is_legacy_abi, web3=get_web3_instance()):
     """Get a web3.eth.contract object for a spectra curve amm."""
-    address = web3.toChecksumAddress(address.lower())
+    address = web3.to_checksum_address(address.lower())
     return web3.eth.contract(address=address, abi=(spectra_abi if not is_legacy_abi else legacy_spectra_abi))
 
 def get_tokens_sent(token, receipt, recipient, log_index_bounds):
@@ -211,7 +216,7 @@ def get_tokens_sent(token, receipt, recipient, log_index_bounds):
     logs = get_erc20_transfer_logs(token, receipt, recipient=recipient, log_index_bounds=log_index_bounds)
     total_sum = 0
     for entry in logs:
-        total_sum += int(entry.data, 16)
+        total_sum += Web3.to_int(entry.data)
     return total_sum
 
 def get_eth_sent(receipt, recipient, web3, log_index_bounds):
@@ -224,7 +229,7 @@ def get_eth_sent(receipt, recipient, web3, log_index_bounds):
     logs = get_erc20_transfer_logs(WETH, receipt, recipient=recipient, log_index_bounds=log_index_bounds)
     total_sum = 0
     for entry in logs:
-        total_sum += int(entry.data, 16)
+        total_sum += Web3.to_int(entry.data)
     if total_sum != 0:
         return total_sum
 
@@ -262,7 +267,7 @@ def get_erc20_transfer_logs(token, receipt, sender=None, recipient=None, log_ind
             try:
                 match_sender = sender is None or topic_is_address(log.topics[1], sender)
                 match_recipient = recipient is None or topic_is_address(log.topics[2], recipient)
-                if log.address == token and log.topics[0].hex() == ERC20_TRANSFER_EVENT_SIG and match_sender and match_recipient:
+                if log.address == token and log.topics[0].to_0x_hex() == ERC20_TRANSFER_EVENT_SIG and match_sender and match_recipient:
                     retval.append(log)
             # Ignore anonymous events (logs without topics).
             except IndexError:
@@ -271,7 +276,7 @@ def get_erc20_transfer_logs(token, receipt, sender=None, recipient=None, log_ind
 
 def is_valid_wallet_address(address):
     """Return True is address is a valid ETH address. Else False."""
-    if not Web3.isAddress(address):
+    if not Web3.is_address(address):
         return False
     return True
 
@@ -308,7 +313,7 @@ def underlying_if_unripe(token):
 
 def get_test_entries(dry_run=None):
     """Get a list of onchain transaction entries to use for testing."""
-    from attributedict.collections import AttributeDict
+    from web3.datastructures import AttributeDict
     from hexbytes import HexBytes
 
     time.sleep(1)

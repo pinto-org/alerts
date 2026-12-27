@@ -17,7 +17,7 @@ def spinto_deposit_info(wrapped_info, owner, event_log):
     farmer_transfers = net_erc1155_transfers(wrapped_info.addr, owner, event_log.receipt)
     if len(farmer_transfers) > 0:
         is_deposited = True
-        evt_add_deposit = beanstalk_contract.events["AddDeposit"]().processReceipt(event_log.receipt, errors=DISCARD)
+        evt_add_deposit = beanstalk_contract.events["AddDeposit"]().process_receipt(event_log.receipt, errors=DISCARD)
         # Silo wrap/unwrap: in both directions, use the IDs from 1155 transfer events
         for id in farmer_transfers:
             token, stem = unpack_address_and_stem(id)
@@ -39,8 +39,8 @@ def spinto_deposit_info(wrapped_info, owner, event_log):
             stalk = 10 ** 10 * event_log.args.get("assets")
         else:
             # Direct unwrap: analyze all of the Remove events after the final AddDeposit event
-            evt_add_deposit = beanstalk_contract.events["AddDeposit"]().processReceipt(event_log.receipt, errors=DISCARD)
-            evt_remove_deposits = beanstalk_contract.events["RemoveDeposits"]().processReceipt(event_log.receipt, errors=DISCARD)
+            evt_add_deposit = beanstalk_contract.events["AddDeposit"]().process_receipt(event_log.receipt, errors=DISCARD)
+            evt_remove_deposits = beanstalk_contract.events["RemoveDeposits"]().process_receipt(event_log.receipt, errors=DISCARD)
 
             max_deposit_idx = max((evt.logIndex for evt in evt_add_deposit), default=0)
             evt_remove_deposits = [evt for evt in evt_remove_deposits if evt.logIndex > max_deposit_idx]
@@ -66,8 +66,8 @@ def has_spinto_action_size(receipt, amount):
         return retval
 
     if amount > 0:
-        deposits = spinto_contract.events["Deposit"]().processReceipt(receipt, errors=DISCARD)
+        deposits = spinto_contract.events["Deposit"]().process_receipt(receipt, errors=DISCARD)
         return sum_assets(deposits) == amount
     else:
-        withdraws = spinto_contract.events["Withdraw"]().processReceipt(receipt, errors=DISCARD)
+        withdraws = spinto_contract.events["Withdraw"]().process_receipt(receipt, errors=DISCARD)
         return sum_assets(withdraws) == abs(amount)

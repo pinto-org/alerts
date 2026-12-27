@@ -1,7 +1,7 @@
 """Match the three logs emitted by each successful Qualified Redemption."""
 from typing import NamedTuple
 
-from eth_abi import decode_abi
+from eth_abi import decode as decode_abi
 from eth_abi.exceptions import DecodingError
 from hexbytes import HexBytes
 from web3 import Web3
@@ -44,8 +44,8 @@ def _match(withdraw, action, redeemed):
         return
     if HexBytes(withdraw.topics[1]) != HexBytes(topics[1]):
         return
-    account, well = [Web3.toChecksumAddress(HexBytes(t)[-20:]) for t in topics[1:3]]
-    token = Web3.toChecksumAddress(HexBytes(topics[3])[-20:]) if paired else BEAN_ADDR
+    account, well = [Web3.to_checksum_address(HexBytes(t)[-20:]) for t in topics[1:3]]
+    token = Web3.to_checksum_address(HexBytes(topics[3])[-20:]) if paired else BEAN_ADDR
     # LP redemptions remove the Well's LP. A PINTO swap removes a PINTO
     # deposit, but the corresponding Swap still has to come from this Well.
     input_token = BEAN_ADDR if swap else well

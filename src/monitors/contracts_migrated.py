@@ -30,7 +30,7 @@ class ContractsMigrated(Monitor):
                 try:
                     self._handle_txn_logs(txn_pair.logs)
                 except Exception as e:
-                    logging.info(f"\n\n=> Exception during processing of txnHash {txn_pair.txn_hash.hex()}\n")
+                    logging.info(f"\n\n=> Exception during processing of txnHash {txn_pair.txn_hash.to_0x_hex()}\n")
                     raise
 
     def _handle_txn_logs(self, event_logs):

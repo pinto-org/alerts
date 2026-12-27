@@ -7,7 +7,7 @@ from data_access.contracts.erc20 import get_erc20_info
 from data_access.contracts.eth_events import EthEventsClient, EventClientType
 from data_access.contracts.util import get_web3_instance, token_to_float
 from data_access.util import execute_lambdas
-from eth_abi import decode_abi
+from eth_abi import decode as decode_abi
 from tools.util import get_txn_receipt
 
 def seasonal_gauge_str(sunrise_receipt):

@@ -62,10 +62,10 @@ This is a Python-based alert bot system for the Pinto DeFi protocol. It monitors
 
 ### Important Technical Details
 
-- **Python Version**: Requires Python 3.8+ for proper exception logging
-- **Web3 Integration**: Uses web3.py v5.31.4 for blockchain interaction
+- **Python Version**: Python 3.11; exact package versions are pinned in `constraints.txt`
+- **Web3 Integration**: Uses web3.py v7.16.0 for blockchain interaction
 - **GraphQL**: Uses gql[aiohttp] for subgraph queries
-- **Bot Libraries**: discord.py 1.7, pyTelegramBotAPI 4.0, tweepy 4.13.0
+- **Bot Libraries**: discord.py 2.7, pyTelegramBotAPI 4.37, tweepy 4.17.0
 
 ### Environment Variables
 

@@ -174,4 +174,4 @@ if __name__ == "__main__":
     client = EthEventsClient([EventClientType.SEASON])
     events = client.get_log_range(22722127, 22722127)
     for i in range(len(events)):
-        logging.info(f"found txn: {events[i].txn_hash.hex()}")
+        logging.info(f"found txn: {events[i].txn_hash.to_0x_hex()}")

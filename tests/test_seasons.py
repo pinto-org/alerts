@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from eth_abi import encode_abi
+from eth_abi import encode as encode_abi
 from bots import telegram_bot
 from bots.season_report import gauges, render, report
 from constants.addresses import BEAN_ADDR, PINTO_USDC_ADDR
