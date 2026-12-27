@@ -6,6 +6,7 @@ from html import escape
 from constants.addresses import BEANSTALK_ADDR, BEAN_ADDR
 from data_access.season_chain import current, post, providers, receipt, snapshot
 from monitors.messages.group_convert import WELLS, fmt, group_convert, token
+from monitors.messages.silo import silo_totals
 
 
 def graph(path, query):
@@ -155,10 +156,9 @@ def farm(logs, now, prev, history):
         pdv = sum(now["balances"])
         old = sum(prev["balances"]) if prev.get("tokens") == now.get("tokens") and "balances" in prev else None
         lines.append("Whitelisted PDV " + fmt(pdv, 6, 0) + change(pdv, old, 6, 0))
-        inactive = set(WELLS) - set(now.get("tokens", ()))
-        if "stalk" in now and all("pdv:" + w in now for w in inactive):
-            total = pdv + sum(now["pdv:" + w] for w in inactive)
-            lines.append(f"Silo PDV {fmt(total, 6, 0)} · Mown Stalk {fmt(now['stalk'] - total*10**10, 16, 0)}")
+        totals = silo_totals(now)
+        if totals is not None:
+            lines.append(f"Silo PDV {fmt(totals.pdv, 6, 0)} · Mown Stalk {fmt(totals.mown, 16, 0)}")
         if now.get("growth"):
             lines.append(f"Grown Stalk this Season +{fmt(now['growth']*pdv, 22, 0)}")
     return "\n".join(lines) if len(lines) > 1 else ""

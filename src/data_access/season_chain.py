@@ -158,11 +158,23 @@ def view(name, output="uint256", types=(), args=(), target=BEANSTALK_ADDR):
     return target, calldata(name, types, args), output
 
 
-def gauge_views():
-    return {
+def silo_views(known_wells=None):
+    specs = {
         "tokens": view("getWhitelistedTokens", "address[]"),
         "balances": view("getTotalSiloDepositedBdv", "uint256[]"),
         "stalk": view("totalStalk"),
+    }
+    if known_wells is not None:
+        specs["germinating"] = view("getTotalGerminatingStalk")
+        specs["growth"] = view("getAverageGrownStalkPerBdvPerSeason")
+        for well in known_wells:
+            specs["pdv:" + well] = view("getTotalDepositedBdv", "uint256", ["address"], [well])
+    return specs
+
+
+def gauge_views(known_wells=None):
+    return {
+        **silo_views(known_wells),
         "crop": view("getBeanToMaxLpGpPerBdvRatioScaled"),
         "cultivation": view("getGaugeValue", "bytes", ["uint8"], [0]),
         "cultivation_data": view("getGaugeData", "bytes", ["uint8"], [0]),
@@ -172,15 +184,13 @@ def gauge_views():
 
 
 def snapshot(endpoint, block, known_wells):
-    base = gauge_views()
+    base = gauge_views(known_wells)
     base.update({
         "price": view("price", PRICES, target=BEANSTALK_PRICE_ADDR),
         "pools": view("priceForWells", PRICES, ["address[]"], [known_wells], BEANSTALK_PRICE_ADDR),
         "supply": view("totalSupply", target=BEAN_ADDR),
         "temperature": view("maxTemperature"),
         "pods": view("totalUnharvestable", "uint256", ["uint256"], [0]),
-        "germinating": view("getTotalGerminatingStalk"),
-        "growth": view("getAverageGrownStalkPerBdvPerSeason"),
         "state": view("getAutoConvertState", "(bool,bool,bool,uint32,uint32,uint32,uint32,uint256,address[])"),
         "flow": view("getAutoConvertFlowState", FLOW),
         "window": view("getAutoConvertFlowWindow", "(bool,uint8,uint40,uint40,int256,int256)"),
@@ -192,9 +202,6 @@ def snapshot(endpoint, block, known_wells):
         "minimum": view("getAutoConvertMinPositionValue", "(uint256,bool)"),
         "redemption": view("getSiloRedemptionPolicy", "(uint96,uint32)"),
     })
-    # Dewhitelisted LP deposits remain in the Silo, but earn no Seeds.
-    for well in known_wells:
-        base["pdv:" + well] = view("getTotalDepositedBdv", "uint256", ["address"], [well])
     now = batch(endpoint, block, base)
     tokens = now.get("tokens", ())
     prev = {}
