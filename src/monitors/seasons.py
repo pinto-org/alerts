@@ -45,6 +45,29 @@ def sunrise_state(block, logs):
     return best, totals
 
 
+def previous_silo(current, previous):
+    """Compare two consecutive Sunrise blocks, never an end-of-Season index row."""
+    block = previous.sunrise_block
+    if previous.season != current.season - 1 or not 0 < block < current.sunrise_block:
+        return None
+    for endpoint in season_chain.providers():
+        try:
+            state = season_chain.batch(endpoint, block, season_chain.sunrise_views(WELLS))
+            totals = silo_totals(state)
+            if totals is not None:
+                return state["stalk"], totals.pdv
+        except Exception as error:
+            logging.warning("Previous Silo read unavailable (%s)", type(error).__name__)
+    return None
+
+
+def silo_change(delta, decimals):
+    if not delta:
+        return "\n> 📊 No change this Season"
+    icon, direction = ("📈", "increase") if delta > 0 else ("📉", "decrease")
+    return f"\n> {icon} {fmt(abs(delta), decimals, 0)} {direction} this Season"
+
+
 class SeasonsMonitor(Monitor):
     def __init__(
         self, msg_seasons, msg_gauges, short_msgs=False, prod=False, dry_run=None
@@ -190,12 +213,6 @@ class SeasonsMonitor(Monitor):
         sown_beans = sg.beanstalks[1].sown_beans
         delta_cultivation_factor = sg.beanstalks[0].cultivation_factor - sg.beanstalks[1].cultivation_factor
 
-        # Silo asset balances.
-        current_silo_bdv = sg.beanstalks[0].deposited_bdv
-        current_silo_stalk = sg.beanstalks[0].stalk
-        # Uses bdv/stalk from 2 seasons prior as it tracks the value at the end of each season
-        prev_silo_bdv = sg.beanstalks[2].deposited_bdv
-        prev_silo_stalk = sg.beanstalks[2].stalk
         silo_assets_changes = silo_assets_seasonal_changes(sg.beanstalks[0].pre_assets, sg.beanstalks[1].pre_assets)
         silo_assets_changes.sort(key=lambda a: int(a.final_season_asset["depositedBDV"]), reverse=True)
 
@@ -285,25 +302,29 @@ class SeasonsMonitor(Monitor):
             ret_string += f"\n⚖️ :PINTO: Hourly volume: {round_num(wells_volume, 0, incl_dollar=True)}"
 
             # Silo stats.
-            was_raining = self.beanstalk_latest.is_raining(block_number=sg.beanstalks[1].sunrise_block)
             crop_ratio = BeanstalkClient.calc_crop_ratio(sg.beanstalks[0].beanToMaxLpGpPerBdvRatio, is_raining)
-            prev_crop_ratio = BeanstalkClient.calc_crop_ratio(sg.beanstalks[1].beanToMaxLpGpPerBdvRatio, was_raining)
-            crop_ratio_delta = crop_ratio - prev_crop_ratio
+            crop_change = ""
+            try:
+                was_raining = self.beanstalk_latest.is_raining(block_number=sg.beanstalks[1].sunrise_block)
+                prev_crop_ratio = BeanstalkClient.calc_crop_ratio(sg.beanstalks[1].beanToMaxLpGpPerBdvRatio, was_raining)
+                crop_ratio_delta = crop_ratio - prev_crop_ratio
+                crop_change = f" ({'+' if crop_ratio_delta >= 0 else ''}{round_num(crop_ratio_delta * 100, 2)}%)"
+            except Exception as error:
+                logging.warning("Previous crop ratio unavailable (%s)", type(error).__name__)
 
-            # Keep the indexed Stalk and PDV lines if a historical RPC is unavailable.
+            # Keep the current totals independent of the historical read.
+            prior = previous_silo(sg.beanstalks[0], sg.beanstalks[1]) if totals is not None else None
             if totals is not None:
-                current_silo_stalk = stalk_to_float(silo["stalk"])
-                current_silo_bdv = bean_to_float(totals.pdv)
+                current_stalk = fmt(silo["stalk"], 16, 0)
+                current_pdv = fmt(totals.pdv, 6, 0)
+            else:
+                current_stalk = round_num(sg.beanstalks[0].stalk, 0)
+                current_pdv = round_num(sg.beanstalks[0].deposited_bdv, 0)
 
             ret_string += f"\n\n**Silo**"
-            ret_string += f"\n🌱 {round_num(current_silo_stalk, 0)} Stalk Supply"
-            delta_stalk = current_silo_stalk - prev_silo_stalk
-            if delta_stalk < 0:
-                ret_string += f"\n> 📉 {round_num(abs(delta_stalk), 0)} decrease this Season"
-            elif prev_silo_stalk == current_silo_stalk:
-                ret_string += f"\n> 📊 No change this Season"
-            else:
-                ret_string += f"\n> 📈 {round_num(delta_stalk, 0)} increase this Season"
+            ret_string += f"\n🌱 {current_stalk} Stalk Supply"
+            if prior is not None:
+                ret_string += silo_change(silo["stalk"] - prior[0], 16)
 
             if silo.get("germinating"):
                 ret_string += f"\n> ⏰ {fmt(silo['germinating'], 16, 0)} Stalk is Germinating"
@@ -316,16 +337,12 @@ class SeasonsMonitor(Monitor):
                     growth = fmt(silo["growth"] * totals.active_pdv, 22, 0)
                     ret_string += f"\n> 🌱 +{growth} claimable Grown Stalk this Season"
 
-            ret_string += f"\n🏦 {round_num(current_silo_bdv, 0)} PDV in Silo"
-            delta_bdv = current_silo_bdv - prev_silo_bdv
-            if delta_bdv < 0:
-                ret_string += f"\n> 📉 {round_num(abs(delta_bdv), 0)} decrease this Season"
-            elif prev_silo_bdv == current_silo_bdv:
-                ret_string += f"\n> 📊 No change this Season"
-            else:
-                ret_string += f"\n> 📈 {round_num(delta_bdv, 0)} increase this Season"
+            ret_string += f"\n🏦 {current_pdv} PDV in Silo"
+            if prior is not None:
+                ret_string += silo_change(totals.pdv - prior[1], 6)
+
             ret_string += f"\n🧽 {round_num(sg.beans[0].l2sr * 100, 2)}% Liquidity to Supply Ratio"
-            ret_string += f"\n🌾 {round_num(crop_ratio * 100, 2)}% ({'+' if crop_ratio_delta >= 0 else ''}{round_num(crop_ratio_delta * 100, 2)}%) Crop Ratio"
+            ret_string += f"\n🌾 {round_num(crop_ratio * 100, 2)}%{crop_change} Crop Ratio"
 
             # Gets current and previous season seeds for each asset
             parallelized = []
