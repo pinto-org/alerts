@@ -15,6 +15,7 @@ from constants.config import *
 from eth_abi import decode_abi
 
 from tools.combined_actions import withdraw_sow_info
+from tools.redemptions import redemptions_by_withdrawal
 from tools.silo import net_deposit_withdrawal_stalk
 from tools.spinto import has_spinto_action_size
 from concurrent.futures import ThreadPoolExecutor
@@ -250,6 +251,17 @@ class BeanstalkMonitor(Monitor):
             # Ignore AddDeposit as a result of contract migrating silo
             remove_events_from_logs_by_name("AddDeposit", event_logs)
 
+        # Reserve only the exact withdrawal for each redemption before other
+        # operations in the same transaction can consume or net its LP.
+        convert_messages = []
+        redemptions = redemptions_by_withdrawal(receipt)
+        for withdrawal in get_logs_by_names("RemoveDeposits", event_logs):
+            redemption = redemptions.get(withdrawal.logIndex)
+            if redemption:
+                msg = self.silo_redemption_str(redemption, receipt)
+                convert_messages.append((withdrawal.logIndex, msg))
+                event_logs.remove(withdrawal)
+
         # Reserve Auto Convert Silo logs before Plant/Pick and ordinary Convert loops so
         # multicalls cannot swallow Auto Convert logs into ordinary Convert or earn matching.
         auto_convert_groups = OrderedDict()
@@ -294,7 +306,6 @@ class BeanstalkMonitor(Monitor):
             remove_events_from_logs_by_name("ClaimFertilizer", event_logs)
 
         # Process Convert events in batches. Multiple Convert events may emit at once, particularly with Tractor convert up.
-        convert_messages = []
         while event_in_logs("Convert", event_logs):
             # Find the first Convert event
             convert_index = None
@@ -359,6 +370,25 @@ class BeanstalkMonitor(Monitor):
             elif evt.event == "Tractor":
                 self.msg_tractor(tractor_str(evt))
     
+    def silo_redemption_str(self, redemption, receipt):
+        def quantity(raw, address):
+            try:
+                token = get_erc20_info(address)
+            except Exception:
+                logging.warning("No ERC-20 metadata for redemption token %s", address)
+                return f"{raw} base units of {address}"
+            whole, fraction = divmod(raw, 10 ** token.decimals)
+            digits = str(fraction).zfill(token.decimals).rstrip("0")
+            value = f"{whole:,}" + (f".{digits}" if digits else "")
+            return f"{value} {token.symbol}"
+
+        destination = "Internal Balance" if redemption.mode else "Wallet"
+        return (
+            f"📤 Qualified Redemption - {quantity(redemption.lp_amount, redemption.well)} LP"
+            f" → {quantity(redemption.output, redemption.token)} ({destination})"
+            + links_footer(receipt, farmer=redemption.account)
+        )
+
     def silo_event_str(self, account, token_addr, values, receipt, logIndex):
         """Logs a Silo Deposit/Withdraw"""
         beanstalk_client = BeanstalkClient(block_number=receipt.blockNumber)
