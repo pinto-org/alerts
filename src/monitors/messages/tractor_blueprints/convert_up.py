@@ -1,7 +1,9 @@
 from bots.util import round_num
 from data_access.addresses import shorten_hash
 from data_access.contracts.util import bean_to_float, stalk_to_float, token_to_float
-from monitors.messages.tractor_blueprints.shared import lp_icon_str_from_source_token_indices, lp_icon_str_from_used_tokens
+from monitors.messages.tractor_blueprints.shared import (
+    lp_icon_str_from_source_token_indices, lp_icon_str_from_used_tokens, operator_execution_str,
+)
 
 def publish_convert_up_str(order):
     total_convert = bean_to_float(int(order['blueprintData']['totalBeanAmountToConvert']))
@@ -47,9 +49,6 @@ def execute_convert_up_str(execution, order):
     gs_bonus_bdv = bean_to_float(int(execution['blueprintData']['gsBonusBdv']))
     gs_bonus_per_bdv = gs_bonus_stalk / gs_bonus_bdv
 
-    bean_tip = bean_to_float(int(order['beanTip']))
-    profit = execution['tipUsd'] - execution['gasCostUsd']
-
     event_str = (
         f"💥🚜 Executed Convert Up Order {shorten_hash(order['blueprintHash'])}"
         f"\n> 🔄 ⬆️ Converted {used_lp_token_icons} LP to {round_num(beans_converted, precision=0, avoid_zero=True)} Pinto"
@@ -57,9 +56,7 @@ def execute_convert_up_str(execution, order):
         f"({round_num(gs_bonus_per_bdv, precision=3, avoid_zero=True)} per PDV) to {round_num(gs_bonus_bdv, precision=2, avoid_zero=True)} PDV"
 
         f"\n> - Pinto price increased from {round_num(price_before, precision=4, avoid_zero=True, incl_dollar=True)} to {round_num(price_after, precision=4, avoid_zero=True, incl_dollar=True)}"
-        f"\n> 🤖 Operator received {round_num(bean_tip, precision=2, avoid_zero=True)} Pinto"
-        f" and spent ~{round_num(execution['gasCostUsd'], precision=3, incl_dollar=True)} in gas"
-        f" ({'+' if profit > 0 else ''}{round_num(profit, precision=2, incl_dollar=True)})"
+        f"\n> 🤖 {operator_execution_str(execution, order)}"
     )
     if not order['blueprintData']['orderComplete']:
         remaining_convert = bean_to_float(int(order['blueprintData']['beansLeftToConvert']))

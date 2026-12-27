@@ -1,6 +1,7 @@
 from bots.util import round_num
 from data_access.addresses import shorten_hash
 from data_access.contracts.util import bean_to_float, pods_to_float
+from monitors.messages.tractor_blueprints.shared import operator_execution_str
 
 def publish_sow_str(order):
     total_sow = bean_to_float(int(order['blueprintData']['totalAmountToSow']))
@@ -31,14 +32,10 @@ def execute_sow_str(execution, order):
     beans = bean_to_float(int(execution['blueprintData']['beans']))
     pods = pods_to_float(int(execution['blueprintData']['pods']))
     temperature = (pods / beans - 1) * 100
-    bean_tip = bean_to_float(int(order['beanTip']))
-    profit = execution['tipUsd'] - execution['gasCostUsd']
     event_str = (
         f"💥🚜 Executed Sow Order {shorten_hash(order['blueprintHash'])}"
         f"\n> {round_num(beans, precision=0, avoid_zero=True)} Pinto Sown at {round_num(temperature, precision=2, avoid_zero=True)}% Temperature for {round_num(pods, precision=0, avoid_zero=True)} Pods"
-        f"\n> 🤖 Operator received {round_num(bean_tip, precision=2, avoid_zero=True)} Pinto"
-        f" and spent ~{round_num(execution['gasCostUsd'], precision=3, incl_dollar=True)} in gas"
-        f" ({'+' if profit > 0 else ''}{round_num(profit, precision=2, incl_dollar=True)})"
+        f"\n> 🤖 {operator_execution_str(execution, order)}"
     )
     if not order['blueprintData']['orderComplete']:
         remaining_sow = bean_to_float(int(order['blueprintData']['totalAmountToSow']) - int(order['blueprintData']['pintoSownCounter']))

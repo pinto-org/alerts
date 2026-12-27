@@ -64,3 +64,49 @@ class TractorLabelsTest(unittest.TestCase):
                                     ("cancel", tractor.cancel_blueprint_str), ("execute", tractor.tractor_str)):
                 with patch.object(tractor, f"{verb}_{method}_str", return_value="original"):
                     self.assertEqual("original [links]", self.render(formatter))
+
+    def test_execution_costs_preserve_known_values_and_only_show_supported_profit(self):
+        for order_type, label, details in (
+            ("SOW", "Sow", {"beans": "1000000", "pods": "2000000"}),
+            ("CONVERT_UP", "Convert Up", {
+                "beansConverted": "1000000", "usedTokens": [], "beanPriceBefore": 0.95,
+                "beanPriceAfter": 0.96, "gsBonusStalk": "10000000000", "gsBonusBdv": "1000000",
+            }),
+        ):
+            self.order.update(orderType=order_type, beanTip="1250000", blueprintData={
+                "orderComplete": True, "pintoSownCounter": "1000000",
+                "totalBeanAmountToConvert": "1000000", "beansLeftToConvert": "0",
+            })
+            for costs, expected in (
+                ({"tipUsd": None, "gasCostUsd": 0.125}, "Order tip 1.25 Pinto (USD unavailable) · Gas ~$0.125"),
+                ({"gasCostUsd": 0}, "Order tip 1.25 Pinto (USD unavailable) · Gas ~$0.000"),
+                ({"tipUsd": 1.25, "gasCostUsd": None}, "Operator received 1.25 Pinto · Gas cost unavailable"),
+                ({}, "Order tip 1.25 Pinto (USD unavailable) · Gas cost unavailable"),
+                ({"tipUsd": 1.25, "gasCostUsd": 0.25}, "Operator received 1.25 Pinto and spent ~$0.250 in gas (+$1.00)"),
+                ({"tipUsd": 0.5, "gasCostUsd": 0.75}, "Operator received 1.25 Pinto and spent ~$0.750 in gas ($-0.25)"),
+            ):
+                with self.subTest(order=order_type, costs=costs), patch.dict(self.execution, costs, blueprintData=details):
+                    text = self.render(tractor.tractor_str)
+                    self.assertIn(f"Executed {label} Order", text)
+                    self.assertIn(f"\n> 🤖 {expected}\n", text)
+                    self.assertIn("Order is fulfilled", text)
+                    self.assertIn("executed 8 times", text)
+
+    def test_missing_tip_amount_and_usd_do_not_invent_a_payout(self):
+        self.order.update(orderType="SOW", beanTip=None, blueprintData={
+            "orderComplete": True, "pintoSownCounter": "1000000",
+        })
+        self.execution.update(blueprintData={"beans": "1000000", "pods": "2000000"}, tipUsd=None)
+        self.assertIn("Operator tip unavailable · Gas cost unavailable", self.render(tractor.tractor_str))
+        self.execution.update(tipUsd=1.25, gasCostUsd=0.25)
+        self.assertIn("Operator received ~$1.25 and spent ~$0.250 in gas (+$1.00)", self.render(tractor.tractor_str))
+
+        self.order["beanTip"] = "0"
+        self.execution.update(tipUsd=0, gasCostUsd=0)
+        self.assertIn("Operator received 0.00 Pinto and spent ~$0.000 in gas ($0.00)", self.render(tractor.tractor_str))
+
+    def test_mow_plant_harvest_needs_no_execution_costs(self):
+        self.order["blueprintType"] = "MOW_PLANT_HARVEST"
+        self.execution.update(tipUsd=None, gasCostUsd=None)
+        self.assertEqual("💥🚜 Executed Mow, Plant and Harvest order 0x1212...1212 [links]",
+                         self.render(tractor.tractor_str))
