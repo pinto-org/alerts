@@ -252,7 +252,7 @@ class BeanstalkMonitor(Monitor):
             remove_events_from_logs_by_name("AddDeposit", event_logs)
 
         # Reserve only the exact withdrawal for each redemption before other
-        # operations in the same transaction can consume or net its LP.
+        # operations in the same transaction can consume or net its input.
         convert_messages = []
         redemptions = redemptions_by_withdrawal(receipt)
         for withdrawal in get_logs_by_names("RemoveDeposits", event_logs):
@@ -382,9 +382,12 @@ class BeanstalkMonitor(Monitor):
             value = f"{whole:,}" + (f".{digits}" if digits else "")
             return f"{value} {token.symbol}"
 
+        source = quantity(redemption.input_amount, redemption.input_token)
+        if redemption.input_token == redemption.well:
+            source += " LP"
         destination = "Internal Balance" if redemption.mode else "Wallet"
         return (
-            f"📤 Qualified Redemption - {quantity(redemption.lp_amount, redemption.well)} LP"
+            f"📤 Qualified Redemption - {source}"
             f" → {quantity(redemption.output, redemption.token)} ({destination})"
             + links_footer(receipt, farmer=redemption.account)
         )
