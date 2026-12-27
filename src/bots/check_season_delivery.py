@@ -41,6 +41,10 @@ class TelegramPosts(HTMLParser):
             self.posts[-1].append(data)
 
 
+class DuplicateSeasonHeader(ValueError):
+    """Multiple reports started for the confirmed Sunrise."""
+
+
 def telegram_delivered(number, tx):
     url = "https://t.me/s/" + BS_TELE_CHAT_ID_SEASONS.lstrip("@")
     response = requests.get(url, timeout=12)
@@ -49,16 +53,29 @@ def telegram_delivered(number, tx):
     parser.feed(response.content.decode("utf-8"))
     if not parser.posts:
         raise ValueError("No readable posts")
-    # The footer can be a separate message when the report spans multiple parts.
-    header = re.compile(r"\bSeason\s+(\d+)\s+has started!")
-    in_report = False
+    # The publisher starts the first post with a shorter heading if market data fails.
+    header = re.compile(r"^(?:[🌅⏱]\ufe0f?\s*)?Season\s+(\d+)(?:\s+has started!|\s*$)")
+    footer = f"https://basescan.org/tx/{tx}"
+    seen = in_report = has_group = delivered = False
     for post in parser.posts:
-        match = header.search("".join(post))
+        text = "".join(post).strip()
+        match = header.match(text.partition("\n")[0])
         if match:
             in_report = int(match.group(1)) == number
-        if in_report and f"https://basescan.org/tx/{tx}" in post:
-            return True
-    return False
+            if in_report and seen:
+                raise DuplicateSeasonHeader()
+            seen = seen or in_report
+        if not in_report:
+            continue
+
+        # The current renderer always sends Group Convert or its unavailable
+        # fallback before the link pair. Older reports have only a BaseScan link.
+        has_group = has_group or "Group Convert" in text.partition(footer)[0]
+        if footer in post:
+            delivered = has_group or "https://pinto.money/explorer/auto-convert" not in post
+            # Keep scanning for duplicates, including retries after a full report.
+            in_report = False
+    return delivered
 
 
 def discord_delivered(token, channel, number, tx):
@@ -108,6 +125,9 @@ def check():
     for name, read in checks.items():
         try:
             delivered = read()
+        except DuplicateSeasonHeader:
+            failures.append(f"{name} duplicate Season headers")
+            continue
         except Exception as error:
             # Never print response bodies, authorization headers, or provider URLs.
             failures.append(f"{name} unreadable ({type(error).__name__})")
