@@ -14,7 +14,7 @@ from constants.config import *
 
 from typing import List, Optional
 from concurrent.futures import ThreadPoolExecutor, wait, ALL_COMPLETED
-from eth_abi import decode_abi
+from eth_abi import decode as decode_abi
 
 from tools.combined_actions import withdraw_sow_info
 from tools.redemptions import redemptions_by_withdrawal
@@ -366,7 +366,7 @@ class WellsMonitor(Monitor):
                                     msg_fn(event_str, to_tg=to_tg)
                             except Exception as e:
                                 # Failure should be isolated to this transaction
-                                logging.error(f"\n\n=> Exception during processing of transaction: {future_to_hash[future].hex()}\n")
+                                logging.error(f"\n\n=> Exception during processing of transaction: {future_to_hash[future].to_0x_hex()}\n")
             elif time.time() - self.last_event_time > 30 * 60: # 30 minutes
                 if not self.alerted_no_recent_events:
                     self.alerted_no_recent_events = True

@@ -100,7 +100,7 @@ class EventDispatcher(Monitor):
                     route_counts[route.name]["errors"] += 1
                     logging.error(
                         f"EventDispatcher route {route.name} failed for txn "
-                        f"{txn_pair.txn_hash.hex()}",
+                        f"{txn_pair.txn_hash.to_0x_hex()}",
                         exc_info=True,
                     )
 
@@ -189,7 +189,7 @@ def dispatch_well_messages_batch(wells_monitor, route_txns):
                     error_count += 1
                     logging.error(
                         f"EventDispatcher Well route failed for txn "
-                        f"{future_to_hash[future].hex()}",
+                        f"{future_to_hash[future].to_0x_hex()}",
                         exc_info=True,
                     )
     return error_count

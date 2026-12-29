@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from eth_abi import encode_abi
+from eth_abi import encode as encode_abi
 from hexbytes import HexBytes
 
 from bots.season_report import farm, market

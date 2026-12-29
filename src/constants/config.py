@@ -73,14 +73,14 @@ TXN_MEMORY_SIZE_LIMIT = 100
 # Newline character to get around limits of f-strings.
 NEWLINE_CHAR = "\n"
 
-ERC20_TRANSFER_EVENT_SIG = Web3.keccak(text="Transfer(address,address,uint256)").hex()
-PINTO_FEE_BURNED_EVENT_SIG = Web3.keccak(text="PintoFeeBurned(uint256)").hex()
+ERC20_TRANSFER_EVENT_SIG = Web3.keccak(text="Transfer(address,address,uint256)").to_0x_hex()
+PINTO_FEE_BURNED_EVENT_SIG = Web3.keccak(text="PintoFeeBurned(uint256)").to_0x_hex()
 AUTO_CONVERT_WELL_EVENT_SIG = Web3.keccak(
     text="AutoConvertWell(uint32,uint32,address,uint256,uint256,uint256,(uint256,uint256,uint256,uint256,uint8))"
-).hex()
+).to_0x_hex()
 AUTO_CONVERT_POSITION_EVENT_SIG = Web3.keccak(
     text="AutoConvertPosition(uint32,address,address,int96,uint256,uint256,uint256)"
-).hex()
+).to_0x_hex()
 
 SOURCE_TOKEN_INDEX_MAPPING = {
     0: BEAN_ADDR,

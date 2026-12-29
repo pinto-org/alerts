@@ -12,4 +12,4 @@ if [ -n "$2" ]; then
 fi
 
 # Start the requested bot
-python3.8 -m debugpy --listen 5678 --wait-for-client -m "$1" "${@:2}"
+python3.11 -m debugpy --listen 5678 --wait-for-client -m "$1" "${@:2}"

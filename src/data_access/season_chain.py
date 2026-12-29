@@ -6,7 +6,7 @@ import time
 from collections import defaultdict
 from urllib.request import Request, urlopen
 
-from eth_abi import decode_abi, encode_abi
+from eth_abi import decode as decode_abi, encode as encode_abi
 from eth_utils import keccak
 
 from constants.addresses import BEANSTALK_ADDR, BEANSTALK_PRICE_ADDR, BEAN_ADDR

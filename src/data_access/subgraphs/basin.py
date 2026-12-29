@@ -101,7 +101,7 @@ class BasinGraphClient(object):
                     {get_block_query_str(block_number or self.block_number)}
                     where: {{
                         tradeType: "ADD_LIQUIDITY"
-                        hash: "{txn_hash.hex()}"
+                        hash: "{txn_hash.to_0x_hex()}"
                         logIndex: {log_index}
                     }}
                 ) {{

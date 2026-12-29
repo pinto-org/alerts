@@ -89,7 +89,7 @@ def net_erc1155_transfers(token, owner, receipt):
 
     for event_name in event_names:
         event_obj = getattr(erc1155_contract.events, event_name)()
-        processed_events = event_obj.processReceipt(receipt, errors=DISCARD)
+        processed_events = event_obj.process_receipt(receipt, errors=DISCARD)
         all_events.extend(processed_events)
 
     # Filter events

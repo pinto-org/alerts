@@ -9,7 +9,7 @@ os.environ.setdefault("RPC_URL", "localhost:8545")
 os.environ.setdefault("ENS_RPC_URL", "http://localhost:8545")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from eth_abi import encode_abi
+from eth_abi import encode as encode_abi
 from hexbytes import HexBytes
 
 from bots.discord_bot import DiscordClient
