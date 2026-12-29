@@ -1,7 +1,7 @@
 name: Season delivery
 on:
   schedule:
-    - cron: "23,48 * * * *"
+    - cron: "19,49 * * * *"
   workflow_dispatch:
   pull_request:
     paths:
